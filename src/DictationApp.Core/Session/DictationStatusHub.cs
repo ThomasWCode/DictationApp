@@ -3,6 +3,7 @@ using DictationApp.Core.Cleanup;
 namespace DictationApp.Core.Session;
 
 /// <summary>Immutable snapshot of what the Flow bar should show.</summary>
+/// <param name="Shortening">Tab was pressed while holding the chord: letting go now finishes the dictation shortened.</param>
 public sealed record DictationStatus(
     DictationState State,
     string LiveText,
@@ -13,7 +14,8 @@ public sealed record DictationStatus(
     DateTimeOffset? StartedAt,
     string? AppName,
     bool HotkeyEnabled,
-    bool StreamOffline = false)
+    bool StreamOffline = false,
+    bool Shortening = false)
 {
     public static DictationStatus Idle { get; } = new(DictationState.Idle, string.Empty, 0f, Tone.Neutral, CleanupLevel.Light, null, null, null, true);
 

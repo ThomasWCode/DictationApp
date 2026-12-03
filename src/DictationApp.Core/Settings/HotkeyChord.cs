@@ -8,6 +8,7 @@ namespace DictationApp.Core.Settings;
 /// </summary>
 public sealed class HotkeyChord : IEquatable<HotkeyChord>
 {
+    public const int VkTab = 0x09;
     public const int VkShift = 0x10;
     public const int VkControl = 0x11;
     public const int VkAlt = 0x12;

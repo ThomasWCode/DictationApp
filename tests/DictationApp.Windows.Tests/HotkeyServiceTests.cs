@@ -32,7 +32,8 @@ public sealed class HotkeyServiceTests : IDisposable
             },
         };
         _service.ChordDown += () => Add("down");
-        _service.ChordUp += r => Add(r == ChordRelease.Tap ? "tap" : "up");
+        _service.ChordUp += r => Add(r switch { ChordRelease.Tap => "tap", ChordRelease.Shorten => "shorten", _ => "up" });
+        _service.ShortenPressed += () => Add("tab");
         _service.EscapePressed += () => Add("esc");
         _service.ArrowPressed += d => Add("arrow:" + d);
         _service.ChordObserved += down => Add(down ? "observed-down" : "observed-up");
@@ -110,6 +111,67 @@ public sealed class HotkeyServiceTests : IDisposable
         Assert.Equal(["down", "up"], await EventsAsync());
         Assert.Equal(1, _winSuppressions);
         Assert.False(_service.IsChordHeld);
+    }
+
+    [Fact]
+    public async Task Tab_while_holding_is_swallowed_and_a_release_within_two_seconds_shortens()
+    {
+        _service.Configure(HotkeyChord.Parse("Ctrl+Win"));
+        Key(HotkeyChord.VkLControl, true);
+        Key(HotkeyChord.VkLWin, true);
+        Advance(1500);
+        Assert.True(Key(HotkeyChord.VkTab, true));
+        Key(HotkeyChord.VkTab, false);
+        Advance(2000);
+        Key(HotkeyChord.VkLWin, false);
+        Key(HotkeyChord.VkLControl, false);
+
+        Assert.Equal(["down", "tab", "shorten"], await EventsAsync());
+    }
+
+    [Fact]
+    public async Task A_release_more_than_two_seconds_after_tab_is_an_ordinary_release()
+    {
+        _service.Configure(HotkeyChord.Parse("Ctrl+Alt"));
+        Key(HotkeyChord.VkLControl, true);
+        Key(HotkeyChord.VkLAlt, true);
+        Advance(500);
+        Key(HotkeyChord.VkTab, true);
+        Key(HotkeyChord.VkTab, false);
+        Advance(2001);
+        Key(HotkeyChord.VkLAlt, false);
+        Key(HotkeyChord.VkLControl, false);
+
+        // And the next press starts afresh: no Tab carried over.
+        Advance(1000);
+        Press(500);
+        Assert.Equal(["down", "tab", "up", "down", "up"], await EventsAsync());
+    }
+
+    [Fact]
+    public async Task Tab_during_a_quick_press_shortens_instead_of_cancelling()
+    {
+        _service.Configure(HotkeyChord.Parse("Ctrl+Alt"));
+        Key(HotkeyChord.VkLControl, true);
+        Key(HotkeyChord.VkLAlt, true);
+        Advance(100);
+        Key(HotkeyChord.VkTab, true);
+        Advance(100);
+        Key(HotkeyChord.VkLAlt, false);
+        Key(HotkeyChord.VkLControl, false);
+        Advance(1000); // past the double-tap window: no "tap" follows
+
+        Assert.Equal(["down", "tab", "shorten"], await EventsAsync());
+        Assert.False(_service.IsHandsFree);
+    }
+
+    [Fact]
+    public async Task Tab_reaches_the_app_when_the_chord_is_not_held()
+    {
+        _service.Configure(HotkeyChord.Parse("Ctrl+Alt"));
+        Assert.False(Key(HotkeyChord.VkTab, true));
+        Key(HotkeyChord.VkTab, false);
+        Assert.Empty(await EventsAsync());
     }
 
     [Fact]

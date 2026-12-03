@@ -873,6 +873,76 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task A_release_after_tab_finishes_with_a_shortening_cleanup_even_at_level_none()
+    {
+        await _settings.UpdateAsync(s =>
+        {
+            s.DefaultCleanupLevel = CleanupLevel.None;
+            s.AppRules = [];
+        });
+        await StartAsync();
+        _hotkey.PressChord();
+        await WaitForState(DictationState.Arming);
+        _transcriber.CompleteConnect();
+        await WaitForState(DictationState.Recording);
+        _transcriber.RaiseTurn(0, "A long message.", endOfTurn: true, formatted: true);
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        _hotkey.ReleaseChord(ChordRelease.Shorten);
+        await WaitForIdleSession();
+
+        var request = _post.LastRequest!;
+        Assert.True(request.Concise);
+        Assert.Equal(CleanupLevel.Medium, request.Level);
+        var record = Assert.Single(_history.Records);
+        Assert.True(record.Shortened);
+        Assert.Equal(CleanupLevel.None, record.Level);
+    }
+
+    [Fact]
+    public async Task Tab_shows_let_go_to_shorten_for_as_long_as_a_release_would_shorten()
+    {
+        await StartAsync();
+        _hotkey.PressChord();
+        await WaitForState(DictationState.Arming);
+        _transcriber.CompleteConnect();
+        await WaitForState(DictationState.Recording);
+        _hotkey.Tab();
+        await WaitFor(() => _hub.Current.Shortening, "the shorten hint");
+
+        _clock.Advance(HotkeyTiming.ShortenWindow);
+        await WaitFor(() => !_hub.Current.Shortening, "the hint to go");
+        Assert.Equal(DictationState.Recording, _hub.Current.State);
+        _hotkey.Escape();
+        await WaitForIdleSession();
+    }
+
+    [Fact]
+    public async Task A_plain_release_does_not_shorten()
+    {
+        await StartAsync();
+        await DictateAsync("Words.");
+
+        Assert.False(_post.LastRequest!.Concise);
+        Assert.False(Assert.Single(_history.Records).Shortened);
+    }
+
+    [Fact]
+    public async Task A_retry_of_a_shortened_dictation_shortens_it_again()
+    {
+        await StartAsync();
+        var wav = Path.Combine(_dir, "short.wav");
+        await File.WriteAllBytesAsync(wav, new byte[100]);
+        var id = await _history.InsertAsync(new DictationRecord { Status = RecordStatus.Failed, AudioPath = wav, Level = CleanupLevel.None, Shortened = true, CreatedAt = _clock.GetUtcNow(), UpdatedAt = _clock.GetUtcNow() });
+        _transcriber.CompleteConnect();
+        _transcriber.OnConnected = () => _transcriber.RaiseTurn(0, "Saved words.", endOfTurn: true, formatted: true);
+        _capture.CompleteOnStart = true;
+
+        Assert.True(await _orchestrator.RetryAsync(id, CancellationToken.None));
+        Assert.True(_post.LastRequest!.Concise);
+        Assert.Equal(CleanupLevel.Medium, _post.LastRequest.Level);
+    }
+
+    [Fact]
     public async Task Microphone_and_connection_start_before_the_window_lookup()
     {
         bool? micRunning = null;
@@ -1409,6 +1479,8 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
 
         public event Action<ArrowDirection>? ArrowPressed;
 
+        public event Action? ShortenPressed;
+
         public event Action<nint, TypedKey, char?>? KeyTyped;
 
         public bool IsChordHeld { get; private set; }
@@ -1434,6 +1506,8 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
         public void Escape() => EscapePressed?.Invoke();
 
         public void Arrow(ArrowDirection d) => ArrowPressed?.Invoke(d);
+
+        public void Tab() => ShortenPressed?.Invoke();
 
         public void Type(nint window, TypedKey key, char? character = null) => KeyTyped?.Invoke(window, key, character);
     }

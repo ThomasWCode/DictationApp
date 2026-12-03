@@ -19,13 +19,26 @@ public enum ChordRelease
 
     /// <summary>A lone press shorter than the tap threshold that no second tap followed: cancel the dictation.</summary>
     Tap,
+
+    /// <summary>
+    /// A hold released within <see cref="HotkeyTiming.ShortenWindow"/> of a Tab press: finish the dictation and insert it
+    /// shortened (the cleanup cuts what speaking added and keeps every detail; the phone's →| button).
+    /// </summary>
+    Shorten,
+}
+
+public static class HotkeyTiming
+{
+    /// <summary>After Tab is pressed while the chord is held, a release within this time finishes the dictation shortened.</summary>
+    public static readonly TimeSpan ShortenWindow = TimeSpan.FromSeconds(2);
 }
 
 /// <summary>
 /// Global hotkey source. Events are raised on a background thread and must not block.
 /// Holding the chord dictates until release; two quick taps start a hands-free dictation that the next
 /// press of the chord stops. While the chord is physically held, arrow keys and Escape are swallowed so
-/// that OS shortcuts such as Win+Ctrl+Left (switch virtual desktop) do not fire mid-dictation.
+/// that OS shortcuts such as Win+Ctrl+Left (switch virtual desktop) do not fire mid-dictation; Tab then asks for the
+/// dictation to be shortened, if the chord is let go within two seconds.
 /// </summary>
 public interface IHotkeyService
 {
@@ -40,6 +53,12 @@ public interface IHotkeyService
     event Action? EscapePressed;
 
     event Action<ArrowDirection>? ArrowPressed;
+
+    /// <summary>
+    /// Tab went down while the chord was held (and was swallowed): a release within <see cref="HotkeyTiming.ShortenWindow"/>
+    /// finishes the dictation shortened (<see cref="ChordRelease.Shorten"/>). Raised so the bar can say so meanwhile.
+    /// </summary>
+    event Action? ShortenPressed;
 
     /// <summary>
     /// A key that reaches the app went down in the window given (the foreground window), and what it leaves before the
