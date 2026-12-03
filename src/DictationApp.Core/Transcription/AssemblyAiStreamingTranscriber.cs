@@ -118,7 +118,7 @@ public sealed class AssemblyAiStreamingTranscriber : IStreamingTranscriber
         return SendJsonAsync(payload, ct);
     }
 
-    public async Task<TerminationMessage?> ShutdownAsync(TimeSpan hardCap, CancellationToken ct)
+    public async Task<TerminationMessage?> ShutdownAsync(TimeSpan hardCap, CancellationToken ct, Action? turnsClosed = null)
     {
         var ws = _ws;
         if (ws is not { State: WebSocketState.Open })
@@ -152,6 +152,8 @@ public sealed class AssemblyAiStreamingTranscriber : IStreamingTranscriber
             try
             {
                 await eot.Task.WaitAsync(hadOpenTurn ? EndOfTurnWaitOpen : EndOfTurnWaitClosed, token).ConfigureAwait(false);
+                // The closing turn is in: the transcript is whole, and the caller need not wait for the summary.
+                turnsClosed?.Invoke();
             }
             catch (TimeoutException)
             {

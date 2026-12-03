@@ -21,7 +21,9 @@ public sealed record PostProcessResult(
     string? FailureReason,
     int? PromptTokens = null,
     int? CompletionTokens = null,
-    string? ConfigurationProblem = null)
+    string? ConfigurationProblem = null,
+    int? CacheReadTokens = null,
+    int? CacheWriteTokens = null)
 {
     public static PostProcessResult Passthrough(string text) => new(text, false, null, null);
 }
@@ -29,6 +31,9 @@ public sealed record PostProcessResult(
 public interface ITextPostProcessor
 {
     Task<PostProcessResult> ProcessAsync(string rawTranscript, PostProcessRequest request, CancellationToken ct);
+
+    /// <summary>Makes the connection ready while the user speaks, so the call after the release does not pay for it.</summary>
+    Task WarmUpAsync(CancellationToken ct) => Task.CompletedTask;
 }
 
 /// <summary>Spoken-command normalisation only; no network.</summary>
@@ -47,4 +52,7 @@ public sealed class PostProcessorRouter(PassthroughPostProcessor passthrough, Ll
         NeedsLlm(request.Level, request.Tone)
             ? llm.ProcessAsync(rawTranscript, request, ct)
             : passthrough.ProcessAsync(rawTranscript, request, ct);
+
+    /// <summary>Warmed whatever the style: the app rule that decides it is only known once the window lookup returns.</summary>
+    public Task WarmUpAsync(CancellationToken ct) => llm.WarmUpAsync(ct);
 }

@@ -29,14 +29,16 @@ public static class CostEstimator
         return Math.Round(rate * (decimal)audioDuration.TotalHours, 6);
     }
 
-    public static decimal LlmCost(string? model, int? promptTokens, int? completionTokens)
+    /// <summary>Cache reads are billed at a tenth of the input price, cache writes at 1.25 times.</summary>
+    public static decimal LlmCost(string? model, int? promptTokens, int? completionTokens, int? cacheReadTokens = null, int? cacheWriteTokens = null)
     {
         if (model is null || !LlmPerMillion.TryGetValue(model, out var price))
         {
             return 0m;
         }
 
-        var cost = ((promptTokens ?? 0) * price.In + (completionTokens ?? 0) * price.Out) / 1_000_000m;
+        var input = (promptTokens ?? 0) + 0.1m * (cacheReadTokens ?? 0) + 1.25m * (cacheWriteTokens ?? 0);
+        var cost = (input * price.In + (completionTokens ?? 0) * price.Out) / 1_000_000m;
         return Math.Round(cost, 6);
     }
 }
