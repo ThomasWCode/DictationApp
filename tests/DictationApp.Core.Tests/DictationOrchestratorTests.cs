@@ -1201,6 +1201,17 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task An_automatic_retry_of_a_dictation_already_retried_gives_up_quietly()
+    {
+        await StartAsync();
+        var id = await _history.InsertAsync(new DictationRecord { Status = RecordStatus.CopiedOnly, AudioPath = Path.Combine(_dir, "x.wav"), CreatedAt = _clock.GetUtcNow(), UpdatedAt = _clock.GetUtcNow() });
+
+        Assert.Equal(RetryResult.GiveUp, await _orchestrator.RetryAutomaticallyAsync(id, lastAttempt: false, CancellationToken.None));
+        Assert.Empty(_notifier.Toasts);
+        Assert.False(_transcriber.ConnectStarted);
+    }
+
+    [Fact]
     public async Task An_automatic_retry_that_cannot_connect_tries_later_quietly()
     {
         await StartAsync();
