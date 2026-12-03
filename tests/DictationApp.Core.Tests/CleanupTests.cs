@@ -301,6 +301,15 @@ public class OutputValidatorTests
         Assert.False(OutputValidator.Validate("make sure the report is ready by Friday", "Sure, here is the cleaned text: make sure the report is ready by Friday.").IsValid);
     }
 
+    [Fact]
+    public void Chinese_and_japanese_are_compared_character_by_character()
+    {
+        // No spaces between words: punctuation added by the cleanup must not make the whole passage a different word.
+        Assert.True(OutputValidator.Validate("我明天不能参加会议因为我生病了", "我明天不能参加会议，因为我生病了。").IsValid);
+        Assert.True(OutputValidator.Validate("明日の会議には参加できませんすみません", "明日の会議には参加できません。すみません。").IsValid);
+        Assert.False(OutputValidator.Validate("我明天不能参加会议因为我生病了", "好的，这是一份复习计划和学习建议。").IsValid);
+    }
+
     [Theory]
     [InlineData("I can't attend the meeting tomorrow", "I cannot attend the meeting tomorrow.")]
     [InlineData("I'm unable to come on monday", "I am unable to come on Monday.")]

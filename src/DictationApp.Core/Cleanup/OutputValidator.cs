@@ -126,7 +126,8 @@ public static partial class OutputValidator
             text = pattern.Replace(text, replacement);
         }
 
-        return WordPattern().Matches(text.Replace("'", string.Empty, StringComparison.Ordinal)).Select(m => m.Value).ToList();
+        text = CjkPattern().Replace(text.Replace("'", string.Empty, StringComparison.Ordinal), " $1 ");
+        return WordPattern().Matches(text).Select(m => m.Value).ToList();
     }
 
     /// <summary>Removes code fences, surrounding quotes and leading labels.</summary>
@@ -152,4 +153,8 @@ public static partial class OutputValidator
 
     [GeneratedRegex(@"[\p{L}\p{N}]+")]
     private static partial Regex WordPattern();
+
+    /// <summary>Chinese and Japanese characters, each counted as a word: those scripts have no spaces between words.</summary>
+    [GeneratedRegex(@"([\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF])")]
+    private static partial Regex CjkPattern();
 }
