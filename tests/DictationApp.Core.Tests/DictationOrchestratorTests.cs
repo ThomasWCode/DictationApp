@@ -1201,6 +1201,25 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task An_automatic_retry_long_after_the_dictation_transcribes_without_copying()
+    {
+        await StartAsync();
+        var wav = Path.Combine(_dir, "late.wav");
+        await File.WriteAllBytesAsync(wav, new byte[100]);
+        var id = await _history.InsertAsync(new DictationRecord { Status = RecordStatus.Failed, AudioPath = wav, CreatedAt = _clock.GetUtcNow(), UpdatedAt = _clock.GetUtcNow() });
+        _clock.Advance(TimeSpan.FromMinutes(5));
+        _transcriber.CompleteConnect();
+        _transcriber.OnConnected = () => _transcriber.RaiseTurn(0, "Late words.", endOfTurn: true, formatted: true);
+        _capture.CompleteOnStart = true;
+
+        Assert.Equal(RetryResult.Done, await _orchestrator.RetryAutomaticallyAsync(id, lastAttempt: false, CancellationToken.None));
+        Assert.Null(_clipboard.Text);
+        var record = await _history.GetAsync(id);
+        Assert.Equal(RecordStatus.Transcribed, record!.Status);
+        Assert.Contains(_notifier.Toasts, t => t.Title == "Saved dictation transcribed" && t.Message.Contains("in History", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task An_automatic_retry_of_a_dictation_already_retried_gives_up_quietly()
     {
         await StartAsync();
