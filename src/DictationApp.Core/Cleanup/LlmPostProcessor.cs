@@ -236,11 +236,12 @@ public sealed class LlmPostProcessor : ITextPostProcessor
     }
 
     /// <summary>
-    /// A tiny request to <paramref name="model"/> with <paramref name="key"/>, for Settings' "Test keys": "OK", or what
-    /// went wrong in a few words. Proves the key and each model of the chain together, so a fallback that would fail is
-    /// found now rather than mid-dictation.
+    /// A tiny request to <paramref name="model"/> with <paramref name="key"/> at <paramref name="endpoint"/> (as typed in
+    /// Settings, saved or not; the saved one when null), for Settings' "Test keys": "OK", or what went wrong in a few
+    /// words. Proves the key and each model of the chain together, so a fallback that would fail is found now rather than
+    /// mid-dictation.
     /// </summary>
-    public async Task<(int? Status, string Text)> ProbeAsync(string key, string model, CancellationToken ct)
+    public async Task<(int? Status, string Text)> ProbeAsync(string key, string model, CancellationToken ct, string? endpoint = null)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(ProbeTimeout);
@@ -254,7 +255,7 @@ public sealed class LlmPostProcessor : ITextPostProcessor
                 Thinking = ThinkingConfigFor(model),
                 OutputConfig = OutputConfigFor(model),
             };
-            await CreateClient(key, ProbeTimeout).Messages.Create(p, timeout.Token).ConfigureAwait(false);
+            await CreateClient(key, ProbeTimeout, endpoint).Messages.Create(p, timeout.Token).ConfigureAwait(false);
             return (200, "OK");
         }
         catch (AnthropicApiException ex)
@@ -295,10 +296,10 @@ public sealed class LlmPostProcessor : ITextPostProcessor
     };
 
     /// <summary>The SDK client on the app's named HttpClient, its own retries off: the model chain decides what happens next.</summary>
-    private AnthropicClient CreateClient(string key, TimeSpan timeout) => new(new ClientOptions
+    private AnthropicClient CreateClient(string key, TimeSpan timeout, string? endpoint = null) => new(new ClientOptions
     {
         ApiKey = key,
-        BaseUrl = BaseUrl,
+        BaseUrl = string.IsNullOrWhiteSpace(endpoint) ? BaseUrl : endpoint.Trim().TrimEnd('/'),
         HttpClient = _httpClientFactory.CreateClient(HttpClientName),
         MaxRetries = 0,
         Timeout = timeout,

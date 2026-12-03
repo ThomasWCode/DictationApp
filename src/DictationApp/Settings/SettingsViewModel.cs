@@ -354,7 +354,7 @@ public sealed partial class SettingsViewModel : ObservableObject
 
             // 2. Anthropic: a tiny message to every model of the chain proves the key and each model together, so a
             // fallback that would fail (retired, not allowed for the key) is found now rather than mid-dictation. The saved
-            // cleanup endpoint is used.
+            // cleanup endpoint is used as typed, saved or not.
             if (anthropicKey.Length == 0)
             {
                 parts.Add("Anthropic: no key (cleanup levels fall back to raw text).");
@@ -369,7 +369,7 @@ public sealed partial class SettingsViewModel : ObservableObject
                 var results = new List<string>();
                 foreach (var model in chain)
                 {
-                    var (status, text) = await _llm.ProbeAsync(anthropicKey, model, CancellationToken.None);
+                    var (status, text) = await _llm.ProbeAsync(anthropicKey, model, CancellationToken.None, LlmBaseUrl);
                     results.Add(status == 200 ? $"{model} OK" : $"{model}: {text}");
                     if (status == 401)
                     {

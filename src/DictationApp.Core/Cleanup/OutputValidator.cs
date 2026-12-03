@@ -43,13 +43,14 @@ public static partial class OutputValidator
             return new ValidationResult(false, text, "empty");
         }
 
-        // Curly apostrophes count as straight ones ("I’m sorry" got through once), and an opening the speaker said
-        // themselves ("Sorry I'm late") is theirs, not the model's.
-        var lower = Normalise(text);
-        var spoken = " " + string.Join(' ', Words(rawInput)) + " ";
+        // Curly apostrophes count as straight ones ("I’m sorry" got through once), and an opening the speaker began
+        // with themselves ("Sorry I'm late", "I can't make it" written out as "I cannot") is theirs, not the model's.
+        var output = Words(text);
+        var spoken = Words(rawInput);
         foreach (var prefix in BannedPrefixes)
         {
-            if (lower.StartsWith(prefix, StringComparison.Ordinal) && !spoken.Contains(" " + string.Join(' ', Words(prefix)) + " ", StringComparison.Ordinal))
+            var phrase = Words(prefix);
+            if (StartsWith(output, phrase) && !SpeakerOpensWith(spoken, phrase))
             {
                 return new ValidationResult(false, text, "banned-prefix:" + prefix);
             }
@@ -91,10 +92,42 @@ public static partial class OutputValidator
         return (double)words.Count(spoken.Contains) / words.Count;
     }
 
+    /// <summary>Words that may come before what the speaker meant to start with ("um, sorry I'm late").</summary>
+    private static readonly HashSet<string> OpeningFillers = new(StringComparer.Ordinal) { "um", "umm", "uh", "er", "erm", "ah", "oh", "so", "well", "like", "okay", "ok" };
+
+    /// <summary>Contractions written out, so "can't" and "cannot" (Formal tone's rewrite) are the same words.</summary>
+    private static readonly (Regex Pattern, string Replacement)[] Contractions =
+    [
+        (new Regex(@"\bcan'?t\b|\bcannot\b"), "can not"),
+        (new Regex(@"\bwon'?t\b"), "will not"),
+        (new Regex(@"\bshan'?t\b"), "shall not"),
+        (new Regex(@"\b(\w+)n't\b"), "$1 not"),
+        (new Regex(@"\bi'?m\b"), "i am"),
+        (new Regex(@"\b(\w+)'re\b"), "$1 are"),
+        (new Regex(@"\b(\w+)'ve\b"), "$1 have"),
+        (new Regex(@"\b(\w+)'ll\b"), "$1 will"),
+        (new Regex(@"\b(\w+)'d\b"), "$1 would"),
+    ];
+
+    /// <summary>True when the transcript, past its opening fillers (or with them), starts with <paramref name="phrase"/>.</summary>
+    private static bool SpeakerOpensWith(List<string> spoken, List<string> phrase) =>
+        StartsWith(spoken, phrase) || StartsWith(spoken.SkipWhile(OpeningFillers.Contains).ToList(), phrase);
+
+    private static bool StartsWith(List<string> words, List<string> phrase) =>
+        phrase.Count > 0 && words.Count >= phrase.Count && words.Take(phrase.Count).SequenceEqual(phrase, StringComparer.Ordinal);
+
     private static string Normalise(string s) => s.ToLowerInvariant().Replace('’', '\'').Replace('‘', '\'');
 
-    private static List<string> Words(string s) =>
-        WordPattern().Matches(Normalise(s).Replace("'", string.Empty, StringComparison.Ordinal)).Select(m => m.Value).ToList();
+    private static List<string> Words(string s)
+    {
+        var text = Normalise(s);
+        foreach (var (pattern, replacement) in Contractions)
+        {
+            text = pattern.Replace(text, replacement);
+        }
+
+        return WordPattern().Matches(text.Replace("'", string.Empty, StringComparison.Ordinal)).Select(m => m.Value).ToList();
+    }
 
     /// <summary>Removes code fences, surrounding quotes and leading labels.</summary>
     public static string Strip(string output)

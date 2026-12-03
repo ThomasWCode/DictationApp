@@ -291,6 +291,23 @@ public class OutputValidatorTests
         Assert.True(OutputValidator.Validate("here is the plan for the trip on monday", "Here is the plan for the trip on Monday.").IsValid);
         // A banned opening is only the speaker's as a whole word: "measure" does not excuse "Sure".
         Assert.False(OutputValidator.Validate("measure the room twice before we buy it", "Sure! Measure the room twice before we buy it.").IsValid);
+        // Past the fillers they started with.
+        Assert.True(OutputValidator.Validate("um sorry I'm running late again today", "Sorry, I'm running late again today.").IsValid);
+    }
+
+    [Fact]
+    public void A_banned_word_later_in_the_dictation_does_not_excuse_it_as_the_opening()
+    {
+        Assert.False(OutputValidator.Validate("make sure the report is ready by Friday", "Sure, here is the cleaned text: make sure the report is ready by Friday.").IsValid);
+    }
+
+    [Theory]
+    [InlineData("I can't attend the meeting tomorrow", "I cannot attend the meeting tomorrow.")]
+    [InlineData("I'm unable to come on monday", "I am unable to come on Monday.")]
+    [InlineData("we won't ship it on friday", "We will not ship it on Friday.")]
+    public void Formal_tone_writing_out_a_contraction_is_not_a_refusal(string raw, string output)
+    {
+        Assert.True(OutputValidator.Validate(raw, output).IsValid);
     }
 
     [Fact]
