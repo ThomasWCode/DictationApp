@@ -868,6 +868,10 @@ public sealed class DictationOrchestrator : BackgroundService
                 _logger.LogWarning("No Termination summary from the streaming session; the transcript may be missing its last words");
             }
             record.DurationMs = (int)(session.AudioDuration.TotalMilliseconds);
+
+            // The transcription is paid for now: if the app closes during the cleanup, the record keeps its cost. Without
+            // the summary yet (the early start), the recording's length stands in until it arrives.
+            record.CostEstimate = SttCostOf(session, settings.SpeechModel, termination);
             var rawText = session.Assembler.FinalText;
             record.RawTranscript = rawText;
             if (!session.Assembler.HasOpenTurn && session.Assembler.ClosedText != rawText)
@@ -972,8 +976,7 @@ public sealed class DictationOrchestrator : BackgroundService
             }
 
             var audioSeconds = termination?.AudioDurationSeconds ?? session.AudioDuration.TotalSeconds;
-            // After a reconnection the last session's summary covers only its part: the recording's length is the estimate.
-            record.CostEstimate = CostEstimator.SttCost(settings.SpeechModel, session.Connections > 1 ? session.AudioDuration : BilledDuration(termination, TimeSpan.FromSeconds(audioSeconds)))
+            record.CostEstimate = SttCostOf(session, settings.SpeechModel, termination)
                 + CostEstimator.LlmCost(result.Model, result.PromptTokens, result.CompletionTokens, result.CacheReadTokens, result.CacheWriteTokens);
             record.UpdatedAt = _time.GetUtcNow();
             if (await SaveRecordAsync(record).ConfigureAwait(false))
@@ -1385,6 +1388,16 @@ public sealed class DictationOrchestrator : BackgroundService
     /// record with its audio and the words heard so far, so Retry can finish it after the restart. No network call, no
     /// paste, no toast; this has to fit in the host's shutdown time.
     /// </summary>
+    /// <summary>
+    /// What the transcription cost: the summary's billed length, or the recording's without a summary. After a
+    /// reconnection the last session's summary covers only its part, so the recording's length is the estimate.
+    /// </summary>
+    private static decimal SttCostOf(DictationSession session, string speechModel, TerminationMessage? termination)
+    {
+        var audio = termination is null ? session.AudioDuration : TimeSpan.FromSeconds(termination.AudioDurationSeconds);
+        return CostEstimator.SttCost(speechModel, session.Connections > 1 ? session.AudioDuration : BilledDuration(termination, audio));
+    }
+
     private async Task SaveInterruptedAsync(DictationSession session, DictationRecord record, IAudioCapture? capture, IAudioSink? sink, IStreamingTranscriber? transcriber)
     {
         _logger.LogWarning("DictationApp closed during a dictation (state {State}); keeping it for Retry", _machine.State);

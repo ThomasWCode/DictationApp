@@ -531,6 +531,28 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Closing_the_app_during_the_cleanup_keeps_the_transcription_cost()
+    {
+        _post.Gate = new TaskCompletionSource();
+        await StartAsync();
+        _hotkey.PressChord();
+        await WaitForState(DictationState.Arming);
+        _transcriber.CompleteConnect();
+        await WaitForState(DictationState.Recording);
+        _capture.Emit(1);
+        _transcriber.RaiseTurn(0, "Keep my cost.", endOfTurn: true, formatted: true);
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        _hotkey.ReleaseChord();
+        await WaitForState(DictationState.PostProcessing);
+
+        await _orchestrator.StopAsync(CancellationToken.None);
+
+        var record = Assert.Single(_history.Records);
+        Assert.Equal(DictationOrchestrator.InterruptedReason, record.FailureReason);
+        Assert.True(record.CostEstimate > 0m, $"cost {record.CostEstimate}");
+    }
+
+    [Fact]
     public async Task Closing_the_app_mid_dictation_keeps_it_for_retry()
     {
         await StartAsync();
