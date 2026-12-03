@@ -962,6 +962,54 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task A_discard_while_offline_stops_reconnecting()
+    {
+        await StartAsync();
+        _hotkey.PressChord();
+        await WaitForState(DictationState.Arming);
+        _transcriber.FailConnect(new System.Net.WebSockets.WebSocketException("offline"));
+        await WaitFor(() => _hub.Current.StreamOffline, "offline shown");
+        _hotkey.Escape();
+        await WaitForIdleSession();
+        var calls = _transcriber.ConnectCalls;
+
+        // Time passes and the network would be back: the discarded dictation's stream must be gone.
+        _clock.Advance(TimeSpan.FromSeconds(30));
+        await Task.Delay(200);
+        Assert.Equal(calls, _transcriber.ConnectCalls);
+        Assert.Empty(_history.Records);
+    }
+
+    [Fact]
+    public async Task A_backlog_the_server_did_not_process_is_saved_for_a_retry_not_pasted()
+    {
+        await StartAsync();
+        _hotkey.PressChord();
+        await WaitForState(DictationState.Arming);
+        for (var i = 1; i <= 20; i++)
+        {
+            _capture.Emit((byte)i); // 2 s said while offline
+        }
+
+        _transcriber.FailConnect(new System.Net.WebSockets.WebSocketException("offline"));
+        await WaitFor(() => _hub.Current.StreamOffline, "offline shown");
+        // The connection comes back at the release: the 2 s go out at once, and the summary says only 0.2 s was processed.
+        _transcriber.ProcessedSeconds = 0.2;
+        _transcriber.RaiseTurnsOnConnect("Only the start.");
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        _hotkey.ReleaseChord();
+        await WaitForState(DictationState.Finalising);
+        await WaitFor(() => _transcriber.ConnectCalls >= 2, "reconnecting");
+        _transcriber.CompleteConnect();
+        await WaitForIdleSession();
+
+        Assert.Null(_inserter.LastText);
+        var record = Assert.Single(_history.Records);
+        Assert.Equal(RecordStatus.Failed, record.Status);
+        Assert.Contains("catch up", record.FailureReason);
+    }
+
+    [Fact]
     public async Task Offline_with_nothing_recorded_only_says_so()
     {
         await StartAsync();
@@ -1536,6 +1584,9 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
         /// <summary>The handshake hits its cap without a Termination summary (and without a fault).</summary>
         public bool NoTermination { get; set; }
 
+        /// <summary>The audio the Termination summary says was processed.</summary>
+        public double ProcessedSeconds { get; set; } = 1.5;
+
         public Task<TerminationMessage?> ShutdownAsync(TimeSpan hardCap, CancellationToken ct)
         {
             ShutdownCalled = true;
@@ -1556,7 +1607,7 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
                 return Task.FromResult<TerminationMessage?>(null);
             }
 
-            return Task.FromResult<TerminationMessage?>(new TerminationMessage { AudioDurationSeconds = 1.5, SessionDurationSeconds = 2 });
+            return Task.FromResult<TerminationMessage?>(new TerminationMessage { AudioDurationSeconds = ProcessedSeconds, SessionDurationSeconds = 2 });
         }
 
         public Task AbortAsync()

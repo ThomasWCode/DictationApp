@@ -48,7 +48,8 @@ public sealed class AutoRetryService(RetryQueue queue, DictationOrchestrator orc
     {
         try
         {
-            foreach (var r in await history.SearchAsync(null, 200, stoppingToken).ConfigureAwait(false))
+            // Every record, not History's 200 newest: an old pending one must not be forgotten.
+            foreach (var r in await history.SearchAsync(null, int.MaxValue, stoppingToken).ConfigureAwait(false))
             {
                 if (r.Status == RecordStatus.Failed && r.FailureReason?.StartsWith(DictationOrchestrator.OfflineReason, StringComparison.Ordinal) == true && r.AudioPath is not null)
                 {
