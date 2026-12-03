@@ -40,6 +40,15 @@ public sealed partial class FlowBarViewModel : ObservableObject
     [ObservableProperty]
     private bool _chipsEnabled;
 
+    [ObservableProperty]
+    private bool _offline;
+
+    [ObservableProperty]
+    private bool _isActive;
+
+    [ObservableProperty]
+    private bool _shortening;
+
     public FlowBarViewModel(DictationStatusHub hub)
     {
         _hub = hub;
@@ -61,10 +70,14 @@ public sealed partial class FlowBarViewModel : ObservableObject
         IsRecording = status.State is DictationState.Recording;
         IsBusy = status.State is DictationState.Finalising or DictationState.PostProcessing or DictationState.Inserting;
         ChipsEnabled = status.State is DictationState.Arming or DictationState.Recording;
+        Offline = status.StreamOffline;
+        IsActive = status.IsActive;
+        Shortening = status.Shortening && status.State is DictationState.Arming or DictationState.Recording;
         StateText = status.State switch
         {
             // The connection is down and reconnecting: the recording goes on, and the user is told what happened at the end.
             DictationState.Arming or DictationState.Recording when status.StreamOffline => "Offline · still recording",
+            DictationState.Arming or DictationState.Recording when status.Shortening => "Let go to shorten",
             DictationState.Arming => "Listening…",
             DictationState.Recording => "Listening",
             DictationState.Finalising => "Finishing…",
