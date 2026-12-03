@@ -991,7 +991,7 @@ public sealed class DictationOrchestrator : BackgroundService
     /// </summary>
     private async Task<StreamEnd> StreamAsync(DictationSession session, AppSettings settings, CancellationToken ct)
     {
-        await Task.Yield(); // the caller goes on to the window lookup at once
+        // Runs synchronously up to the first wait, so the connection has started before the window lookup does.
         var backoff = ReconnectFirstDelay;
         Exception? lastError = null;
         while (true)
