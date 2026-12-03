@@ -180,6 +180,13 @@ public sealed class DictationOrchestrator : BackgroundService
     private async Task<RetryResult> RetryRecordAsync(long recordId, bool automatic, CancellationToken ct)
     {
         var record = await _history.GetAsync(recordId, ct).ConfigureAwait(false);
+
+        // Already transcribed (Retry in History got there first): the automatic retry must not copy and bill it again.
+        if (automatic && record is not null && record.Status != RecordStatus.Failed)
+        {
+            return RetryResult.GiveUp;
+        }
+
         if (record is null || string.IsNullOrEmpty(record.AudioPath) || !File.Exists(record.AudioPath))
         {
             if (!automatic)
@@ -1086,16 +1093,24 @@ public sealed class DictationOrchestrator : BackgroundService
                 t.Faulted -= onFault;
                 await DisposeQuietlyAsync(t).ConfigureAwait(false);
                 GoOffline(session, lastError);
-                // The user finishing cuts the wait short: the grace is better spent trying again at once.
+                // The user finishing cuts a wait in progress short: the grace is better spent trying again at once. Once
+                // finished, a failed attempt still waits, so one that fails at once does not spin.
                 var wait = session.ReconnectBudget(_time.GetUtcNow()) is { } remaining && remaining < backoff ? remaining : backoff;
                 if (wait > TimeSpan.Zero)
                 {
-                    try
+                    if (session.RecordingEnded.IsCompleted)
                     {
-                        await session.RecordingEnded.WaitAsync(wait, _time, ct).ConfigureAwait(false);
+                        await Task.Delay(wait, _time, ct).ConfigureAwait(false);
                     }
-                    catch (TimeoutException)
+                    else
                     {
+                        try
+                        {
+                            await session.RecordingEnded.WaitAsync(wait, _time, ct).ConfigureAwait(false);
+                        }
+                        catch (TimeoutException)
+                        {
+                        }
                     }
                 }
 
