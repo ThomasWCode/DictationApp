@@ -31,6 +31,9 @@ public sealed class AssemblyAiStreamingTranscriber : IStreamingTranscriber
     private ClientWebSocket? _ws;
     private Task? _receiveLoop;
     private volatile TaskCompletionSource<bool>? _endOfTurnTcs;
+
+    // Formatted turns were asked for: an unformatted closing turn is followed by its formatted version.
+    private volatile bool _formatTurns = true;
     private volatile bool _hasOpenTurn;
     private volatile bool _closing;
 
@@ -58,6 +61,7 @@ public sealed class AssemblyAiStreamingTranscriber : IStreamingTranscriber
     public async Task<BeginMessage> ConnectAsync(SessionOptions options, CancellationToken ct)
     {
         var key = _keys.GetApiKey() ?? throw new InvalidOperationException("No AssemblyAI API key is configured.");
+        _formatTurns = options.FormatTurns;
         var ws = new ClientWebSocket();
         ws.Options.SetRequestHeader("Authorization", key);
         ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(15);
@@ -362,12 +366,15 @@ public sealed class AssemblyAiStreamingTranscriber : IStreamingTranscriber
                 // Length only: log files are kept 14 days, longer than the history retention may allow for dictated text.
                 _logger.LogDebug("Turn {Order} eot={Eot} fmt={Fmt} conf={Conf:0.00} chars={Chars}", turn.TurnOrder, turn.EndOfTurn, turn.TurnIsFormatted, turn.EndOfTurnConfidence, turn.BestText.Length);
                 _hasOpenTurn = !turn.EndOfTurn;
-                if (turn.EndOfTurn)
+
+                // The turn reaches the transcript first: whoever waits for the closing turn then reads it whole. With
+                // formatted turns, the closing turn counts in its formatted form, which follows the unformatted one.
+                TurnReceived?.Invoke(turn);
+                if (turn.EndOfTurn && (turn.TurnIsFormatted || !_formatTurns))
                 {
                     _endOfTurnTcs?.TrySetResult(true);
                 }
 
-                TurnReceived?.Invoke(turn);
                 break;
             case TerminationMessage termination:
                 _logger.LogInformation("Session ended: audio {Audio:0.0}s, session {Session:0.0}s", termination.AudioDurationSeconds, termination.SessionDurationSeconds);
