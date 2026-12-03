@@ -36,7 +36,7 @@ public static class ServiceCollectionExtensions
         services.AddHostedService(sp => sp.GetRequiredService<DictationOrchestrator>());
         services.AddHttpClient(LlmPostProcessor.HttpClientName, client =>
         {
-            client.BaseAddress = LlmPostProcessor.DefaultBaseAddress;
+            // The SDK sets the address from Settings; the long timeout is a backstop, as the budget cancels each attempt.
             client.Timeout = TimeSpan.FromSeconds(30);
         });
         return services;

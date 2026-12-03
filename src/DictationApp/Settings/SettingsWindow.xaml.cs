@@ -41,7 +41,7 @@ public partial class SettingsWindow : Window
 
     private void ApiKeyBox_OnPasswordChanged(object sender, RoutedEventArgs e) => _viewModel.ApiKey = ApiKeyBox.Password;
 
-    private void GroqKeyBox_OnPasswordChanged(object sender, RoutedEventArgs e) => _viewModel.GroqApiKey = GroqKeyBox.Password;
+    private void AnthropicKeyBox_OnPasswordChanged(object sender, RoutedEventArgs e) => _viewModel.AnthropicApiKey = AnthropicKeyBox.Password;
 
     private void GitHubTokenBox_OnPasswordChanged(object sender, RoutedEventArgs e) => _viewModel.GitHubToken = GitHubTokenBox.Password;
 

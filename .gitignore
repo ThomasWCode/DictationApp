@@ -18,3 +18,6 @@ launchSettings.json
 # OS
 Thumbs.db
 .DS_Store
+
+# Local helpers and real data (never committed)
+private/

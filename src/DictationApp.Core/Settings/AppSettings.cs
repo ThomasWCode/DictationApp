@@ -25,16 +25,16 @@ public sealed class AppSettings
 {
     public const string SpeechModelPro = "universal-3-5-pro";
     public const string SpeechModelStandard = "universal-streaming";
-    public const string DefaultLlmBaseUrl = "https://api.groq.com/openai/v1/";
-    public const string DefaultLlmModel = "openai/gpt-oss-120b";
+    public const string DefaultLlmBaseUrl = "https://api.anthropic.com";
+    public const string DefaultLlmModel = "claude-haiku-5-5";
 
-    public int SchemaVersion { get; set; } = 3;
+    public int SchemaVersion { get; set; } = 4;
 
     /// <summary>AssemblyAI key (transcription). DPAPI-protected, base64. Never the plaintext key.</summary>
     public string? ApiKeyProtected { get; set; }
 
-    /// <summary>Groq key (cleanup and tone). DPAPI-protected, base64.</summary>
-    public string? GroqApiKeyProtected { get; set; }
+    /// <summary>Anthropic key (cleanup and tone). DPAPI-protected, base64.</summary>
+    public string? AnthropicApiKeyProtected { get; set; }
 
     /// <summary>Optional GitHub token so the updater can read releases of a private repository. DPAPI-protected.</summary>
     public string? GitHubTokenProtected { get; set; }
@@ -51,13 +51,13 @@ public sealed class AppSettings
 
     public CleanupLevel DefaultCleanupLevel { get; set; } = CleanupLevel.Light;
 
-    /// <summary>OpenAI-compatible chat completions base URL. Groq by default.</summary>
+    /// <summary>Anthropic API base URL (the Messages API is under it).</summary>
     public string LlmBaseUrl { get; set; } = DefaultLlmBaseUrl;
 
     public string LlmModel { get; set; } = DefaultLlmModel;
 
-    /// <summary>Tried in order when the primary model fails or is rate-limited. Free-tier Groq models only.</summary>
-    public List<string> LlmFallbackModels { get; set; } = ["qwen/qwen3.8-27b", "openai/gpt-oss-20b"];
+    /// <summary>Tried in order when the primary model fails, is overloaded or is rate-limited. None by default.</summary>
+    public List<string> LlmFallbackModels { get; set; } = [];
 
     public bool StoreAudio { get; set; } = true;
 
@@ -108,7 +108,7 @@ public sealed class AppSettings
     public bool HasApiKey => !string.IsNullOrEmpty(ApiKeyProtected);
 
     [JsonIgnore]
-    public bool HasGroqKey => !string.IsNullOrEmpty(GroqApiKeyProtected);
+    public bool HasAnthropicKey => !string.IsNullOrEmpty(AnthropicApiKeyProtected);
 
     [JsonIgnore]
     public bool HasGitHubToken => !string.IsNullOrEmpty(GitHubTokenProtected);

@@ -20,16 +20,16 @@
     <!-- Step 0: API key -->
     <StackPanel Visibility="{Binding IsStep0, Converter={StaticResource BoolToVisibility}}">
       <TextBlock Text="Step 1 of 3 · API keys" Style="{StaticResource Heading}" />
-      <TextBlock Style="{StaticResource Hint}" Text="AssemblyAI transcribes your voice (paid per hour of audio). Groq tidies the text on its free tier; leave it empty to insert the raw transcript instead." />
+      <TextBlock Style="{StaticResource Hint}" Text="AssemblyAI transcribes your voice (paid per hour of audio). Claude tidies the text (about $0.0001 a dictation); leave its key empty to insert the raw transcript instead." />
       <TextBlock Text="AssemblyAI API key" FontWeight="SemiBold" Margin="0,4,0,2" />
       <DockPanel>
         <Button DockPanel.Dock="Right" Content="Test" Command="{Binding TestKeyCommand}" Margin="8,0,0,0" />
         <PasswordBox x:Name="KeyBox" PasswordChanged="KeyBox_OnPasswordChanged" />
       </DockPanel>
       <TextBlock Text="{Binding KeyStatus}" Margin="0,6,0,0" TextWrapping="Wrap" />
-      <TextBlock Text="Groq API key (optional, free at console.groq.com)" FontWeight="SemiBold" Margin="0,10,0,2" />
-      <PasswordBox x:Name="GroqKeyBox" PasswordChanged="GroqKeyBox_OnPasswordChanged" />
-      <TextBlock Style="{StaticResource Hint}" Margin="0,12,0,0" Text="Keys are stored encrypted with Windows DPAPI in %LOCALAPPDATA%\ThomasWCode\DictationApp\settings.json. The ASSEMBLYAI_API_KEY and GROQ_API_KEY environment variables work too." />
+      <TextBlock Text="Anthropic API key (optional, from console.anthropic.com)" FontWeight="SemiBold" Margin="0,10,0,2" />
+      <PasswordBox x:Name="AnthropicKeyBox" PasswordChanged="AnthropicKeyBox_OnPasswordChanged" />
+      <TextBlock Style="{StaticResource Hint}" Margin="0,12,0,0" Text="Keys are stored encrypted with Windows DPAPI in %LOCALAPPDATA%\ThomasWCode\DictationApp\settings.json. The ASSEMBLYAI_API_KEY and ANTHROPIC_API_KEY environment variables work too." />
     </StackPanel>
 
     <!-- Step 1: microphone -->

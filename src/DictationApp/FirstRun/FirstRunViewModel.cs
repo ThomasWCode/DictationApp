@@ -26,7 +26,7 @@ public sealed partial class FirstRunViewModel : ObservableObject, IDisposable
 
     [ObservableProperty] private int _step;
     [ObservableProperty] private string _apiKey = string.Empty;
-    [ObservableProperty] private string _groqApiKey = string.Empty;
+    [ObservableProperty] private string _anthropicApiKey = string.Empty;
     [ObservableProperty] private string _keyStatus = string.Empty;
     [ObservableProperty] private bool _keyValid;
     [ObservableProperty] private float _micLevel;
@@ -217,7 +217,7 @@ public sealed partial class FirstRunViewModel : ObservableObject, IDisposable
     {
         StopMic();
         var key = ApiKey.Trim();
-        var groqKey = GroqApiKey.Trim();
+        var anthropicKey = AnthropicApiKey.Trim();
         var chord = HotkeyChord.TryParse(ChordText, out var c) ? c : HotkeyChord.Default;
         await _store.UpdateAsync(s =>
         {
@@ -226,9 +226,9 @@ public sealed partial class FirstRunViewModel : ObservableObject, IDisposable
                 s.ApiKeyProtected = _secrets.Protect(key);
             }
 
-            if (groqKey.Length > 0)
+            if (anthropicKey.Length > 0)
             {
-                s.GroqApiKeyProtected = _secrets.Protect(groqKey);
+                s.AnthropicApiKeyProtected = _secrets.Protect(anthropicKey);
             }
 
             s.Hotkey = chord.ToString();

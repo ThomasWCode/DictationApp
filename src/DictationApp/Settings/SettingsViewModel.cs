@@ -24,6 +24,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     private readonly IHttpClientFactory _http;
     private readonly IAudioCaptureFactory _captures;
     private readonly HistoryMaintenance _maintenance;
+    private readonly LlmPostProcessor _llm;
     private readonly DictationOrchestrator _orchestrator;
     private readonly WavPlayer _player;
     private readonly Shell _shell;
@@ -43,8 +44,8 @@ public sealed partial class SettingsViewModel : ObservableObject
     // API
     [ObservableProperty] private string _apiKey = string.Empty;
     [ObservableProperty] private bool _hasStoredKey;
-    [ObservableProperty] private string _groqApiKey = string.Empty;
-    [ObservableProperty] private bool _hasGroqKey;
+    [ObservableProperty] private string _anthropicApiKey = string.Empty;
+    [ObservableProperty] private bool _hasAnthropicKey;
     [ObservableProperty] private string _speechModel = AppSettings.SpeechModelPro;
     [ObservableProperty] private string _llmBaseUrl = AppSettings.DefaultLlmBaseUrl;
     [ObservableProperty] private string _llmModel = AppSettings.DefaultLlmModel;
@@ -89,11 +90,13 @@ public sealed partial class SettingsViewModel : ObservableObject
         IAudioCaptureFactory captures,
         HistoryMaintenance maintenance,
         DictationOrchestrator orchestrator,
+        LlmPostProcessor llm,
         WavPlayer player,
         Shell shell,
         ILogger<SettingsViewModel> logger)
     {
         _orchestrator = orchestrator;
+        _llm = llm;
         _store = store;
         _secrets = secrets;
         _http = http;
@@ -139,7 +142,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         MaxDictationMinutes = s.MaxDictationMinutes;
         LanguageCodes = s.LanguageCodes ?? string.Empty;
         HasStoredKey = Decrypts(s.ApiKeyProtected);
-        HasGroqKey = Decrypts(s.GroqApiKeyProtected);
+        HasAnthropicKey = Decrypts(s.AnthropicApiKeyProtected);
         SpeechModel = s.SpeechModel;
         LlmBaseUrl = s.LlmBaseUrl;
         LlmModel = s.LlmModel;
@@ -222,7 +225,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         HotkeyError = string.Empty;
         StopMicTest();
         var key = ApiKey.Trim();
-        var groqKey = GroqApiKey.Trim();
+        var anthropicKey = AnthropicApiKey.Trim();
         var gitHubToken = GitHubToken.Trim();
 
         // Only what was changed here is merged into the latest settings: terms added by a correction, a remembered
@@ -247,9 +250,9 @@ public sealed partial class SettingsViewModel : ObservableObject
                     s.ApiKeyProtected = _secrets.Protect(key);
                 }
 
-                if (groqKey.Length > 0)
+                if (anthropicKey.Length > 0)
                 {
-                    s.GroqApiKeyProtected = _secrets.Protect(groqKey);
+                    s.AnthropicApiKeyProtected = _secrets.Protect(anthropicKey);
                 }
 
                 s.SpeechModel = SpeechModel;
@@ -276,10 +279,10 @@ public sealed partial class SettingsViewModel : ObservableObject
             }
 
             ApiKey = string.Empty;
-            GroqApiKey = string.Empty;
+            AnthropicApiKey = string.Empty;
             GitHubToken = string.Empty;
             HasStoredKey = Decrypts(_store.Current.ApiKeyProtected);
-            HasGroqKey = Decrypts(_store.Current.GroqApiKeyProtected);
+            HasAnthropicKey = Decrypts(_store.Current.AnthropicApiKeyProtected);
             HasGitHubToken = Decrypts(_store.Current.GitHubTokenProtected);
             RequestClose?.Invoke();
         }
@@ -311,18 +314,18 @@ public sealed partial class SettingsViewModel : ObservableObject
             key = Environment.GetEnvironmentVariable(SettingsApiKeyProvider.EnvironmentVariable)?.Trim() ?? string.Empty;
         }
 
-        var groqKey = GroqApiKey.Trim();
-        if (groqKey.Length == 0 && HasGroqKey)
+        var anthropicKey = AnthropicApiKey.Trim();
+        if (anthropicKey.Length == 0 && HasAnthropicKey)
         {
-            groqKey = _secrets.Unprotect(_store.Current.GroqApiKeyProtected!) ?? string.Empty;
+            anthropicKey = _secrets.Unprotect(_store.Current.AnthropicApiKeyProtected!) ?? string.Empty;
         }
 
-        if (groqKey.Length == 0)
+        if (anthropicKey.Length == 0)
         {
-            groqKey = Environment.GetEnvironmentVariable(SettingsApiKeyProvider.LlmEnvironmentVariable)?.Trim() ?? string.Empty;
+            anthropicKey = Environment.GetEnvironmentVariable(SettingsApiKeyProvider.LlmEnvironmentVariable)?.Trim() ?? string.Empty;
         }
 
-        if (key.Length == 0 && groqKey.Length == 0)
+        if (key.Length == 0 && anthropicKey.Length == 0)
         {
             TestKeyStatus = "Enter at least one key first.";
             return;
@@ -349,15 +352,15 @@ public sealed partial class SettingsViewModel : ObservableObject
                 parts.Add(tokenResp.IsSuccessStatusCode ? "AssemblyAI: OK." : $"AssemblyAI: rejected (HTTP {(int)tokenResp.StatusCode}).");
             }
 
-            // 2. Groq: a tiny completion with every model of the chain proves the key and each model together, so a
-            // fallback that would fail (retired, not allowed for the key) is found now rather than mid-dictation.
-            if (groqKey.Length == 0)
+            // 2. Anthropic: a tiny message to every model of the chain proves the key and each model together, so a
+            // fallback that would fail (retired, not allowed for the key) is found now rather than mid-dictation. The saved
+            // cleanup endpoint is used.
+            if (anthropicKey.Length == 0)
             {
-                parts.Add("Groq: no key (cleanup levels fall back to raw text).");
+                parts.Add("Anthropic: no key (cleanup levels fall back to raw text).");
             }
             else
             {
-                var baseUrl = string.IsNullOrWhiteSpace(LlmBaseUrl) ? AppSettings.DefaultLlmBaseUrl : LlmBaseUrl.Trim().TrimEnd('/') + "/";
                 var primary = string.IsNullOrWhiteSpace(LlmModel) ? AppSettings.DefaultLlmModel : LlmModel.Trim();
                 var chain = new[] { primary }
                     .Concat(LlmFallbackModels.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
@@ -366,34 +369,15 @@ public sealed partial class SettingsViewModel : ObservableObject
                 var results = new List<string>();
                 foreach (var model in chain)
                 {
-                    using var llmReq = new HttpRequestMessage(HttpMethod.Post, baseUrl + "chat/completions");
-                    llmReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", groqKey);
-                    var effort = Core.Cleanup.LlmPostProcessor.ReasoningEffortFor(model) is { } e ? ",\"reasoning_effort\":\"" + e + "\"" : string.Empty;
-                    llmReq.Content = new StringContent("{\"model\":" + System.Text.Json.JsonSerializer.Serialize(model) + ",\"messages\":[{\"role\":\"user\",\"content\":\"Reply OK\"}],\"max_tokens\":8" + effort + "}", System.Text.Encoding.UTF8, "application/json");
-                    using var llmResp = await client.SendAsync(llmReq);
-                    if (llmResp.IsSuccessStatusCode)
-                    {
-                        results.Add($"{model} OK");
-                        continue;
-                    }
-
-                    var body = await llmResp.Content.ReadAsStringAsync();
-                    var reason = (int)llmResp.StatusCode switch
-                    {
-                        401 => "key rejected",
-                        403 => "this key may not use the model (allow it in the Groq console, or pick another)",
-                        404 => "model not found or retired; pick one from the free tier",
-                        429 => "rate limited (the free tier caps requests and tokens per minute and per day); try again later",
-                        _ => $"HTTP {(int)llmResp.StatusCode} {Truncate(body, 100)}",
-                    };
-                    results.Add($"{model}: {reason}");
-                    if (llmResp.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+                    var (status, text) = await _llm.ProbeAsync(anthropicKey, model, CancellationToken.None);
+                    results.Add(status == 200 ? $"{model} OK" : $"{model}: {text}");
+                    if (status == 401)
                     {
                         break; // the key itself is rejected: every other model would say the same
                     }
                 }
 
-                parts.Add("Groq: " + string.Join("; ", results) + ".");
+                parts.Add("Anthropic: " + string.Join("; ", results) + ".");
             }
 
             TestKeyStatus = string.Join(" ", parts);
