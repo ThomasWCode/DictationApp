@@ -8,8 +8,9 @@ clipboard with a toast. Native .NET 8 + WPF, tray-resident, ~60 MB idle.
   dictionary sent as keyterms. Hold the chord to dictate, or double-tap it for hands-free.
 - **Cleanup and tone**: one call to Claude Haiku 5.5 through Anthropic's API (levels None/Light/Medium/High, tones
   Neutral/Formal/Casual) with strict output validation. If Claude is unavailable the raw
-  transcript is inserted and the Flow bar shows "cleanup skipped". The overlay can be the full bar, a tiny
-  level-only pill, or hidden.
+  transcript is inserted and the Flow bar shows "cleanup skipped". Tab while holding the chord shortens the
+  dictation, as the phone's →| button does. The overlay can be the full bar, a small pill with the phone's level
+  bars, or hidden.
 - **App-aware**: optional per-application rules (none by default, so every app follows your Style settings; add
   e.g. Outlook → Formal or Teams → Casual), browser tab host detection for Gmail/Docs, tone and level chips on
   the Flow bar, arrow keys to override while holding.
