@@ -93,6 +93,21 @@ public class LlmPostProcessorTests
     }
 
     [Fact]
+    public async Task Shortening_goes_to_the_model_even_at_none_and_neutral_and_comes_back_lowercased()
+    {
+        var (p, handler, _) = Create((_, _, _) => Task.FromResult(Ok("Btw, the train is late at 8. TBH I'm glad, FYI.")));
+        var router = new PostProcessorRouter(new PassthroughPostProcessor(), p);
+        var request = new PostProcessRequest(CleanupLevel.None, Tone.Neutral, ["FYI"], "notepad", null, null, Concise: true);
+
+        var result = await router.ProcessAsync("by the way the train is late at eight to be honest I'm glad for your information", request, CancellationToken.None);
+
+        Assert.Single(handler.Calls);
+        Assert.Contains("5. Shorten: ", handler.Calls[0].Body);
+        Assert.True(result.Applied);
+        Assert.Equal("btw, the train is late at 8. tbh I'm glad, FYI.", result.Text);
+    }
+
+    [Fact]
     public void Each_model_is_asked_not_to_think_in_the_way_it_accepts()
     {
         Assert.Equal(LlmPostProcessor.Thinking.Disabled, LlmPostProcessor.ThinkingFor("claude-haiku-5-5"));

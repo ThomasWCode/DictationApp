@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace DictationApp.Core.Cleanup;
 
@@ -9,10 +10,11 @@ public sealed record PromptContext(
     string AppName,
     string? Url,
     string? AppHint,
-    bool PauseMarkers = false);
+    bool PauseMarkers = false,
+    bool Concise = false);
 
 /// <summary>Pure. Builds the system prompt for the cleanup call. Same wording as the Android app (golden copy in both test suites).</summary>
-public static class PromptBuilder
+public static partial class PromptBuilder
 {
     public static string BuildSystemPrompt(PromptContext ctx)
     {
@@ -53,7 +55,15 @@ public static class PromptBuilder
         }
         sb.Append("4. Preserve the exact spelling and capitalisation of these terms if present: ");
         sb.AppendLine(ctx.Keyterms.Count == 0 ? "(none)" : string.Join(", ", ctx.Keyterms));
-        sb.Append("5. Cleanup level: ").AppendLine(LevelInstruction(ctx.Level));
+        if (ctx.Concise)
+        {
+            sb.Append("5. Shorten: ").AppendLine(ConciseInstruction(ctx.Tone));
+        }
+        else
+        {
+            sb.Append("5. Cleanup level: ").AppendLine(LevelInstruction(ctx.Level));
+        }
+
         sb.Append("6. Tone: ").AppendLine(ToneInstruction(ctx.Tone));
         sb.Append("7. Context: the text is being typed into ").Append(string.IsNullOrWhiteSpace(ctx.AppName) ? "an unknown application" : ctx.AppName);
         if (!string.IsNullOrWhiteSpace(ctx.Url))
@@ -68,12 +78,77 @@ public static class PromptBuilder
         }
 
         sb.AppendLine();
-        sb.AppendLine("Output length must stay within ±20% of the input word count except where disfluencies are removed.");
-        sb.AppendLine();
-        sb.AppendLine("Example:");
-        sb.AppendLine(Example(ctx.Level));
+        if (ctx.Concise)
+        {
+            sb.AppendLine("Make it as short as these rules allow, but never drop a detail.");
+            sb.AppendLine();
+            sb.AppendLine("Example:");
+            sb.AppendLine(ConciseExample(ctx.Tone));
+        }
+        else
+        {
+            sb.AppendLine("Output length must stay within ±20% of the input word count except where disfluencies are removed.");
+            sb.AppendLine();
+            sb.AppendLine("Example:");
+            sb.AppendLine(Example(ctx.Level));
+        }
+
         return sb.ToString();
     }
+
+    /// <summary>
+    /// Shorten (Tab while holding the chord; the phone's →| button): the speaker dictated something long and wants it as
+    /// they would have written it. Every detail stays; spoken padding goes. Spoken set phrases become their lowercase
+    /// abbreviations in every tone; clipped words ("eve") only in Casual, where they read naturally (a WhatsApp message,
+    /// say). Same wording as the Android app.
+    /// </summary>
+    public static string ConciseInstruction(Tone tone)
+    {
+        var sb = new StringBuilder(1024);
+        sb.Append("The speaker wants this shorter than they said it, as they would have written it. Remove what comes from ");
+        sb.Append("speaking rather than writing: fillers, false starts, repetition, rambling lead-ins, asides and whole sections ");
+        sb.Append("that add nothing, and long-winded phrasing (\"I was just wondering if you might be able to\" -> \"could you\"). ");
+        sb.Append("Keep EVERY detail: every fact, name, number, date, time, place, request, question, reason and feeling the ");
+        sb.Append("speaker gave, with times, dates and places in their words. Tighten their words; do not summarise in your own ");
+        sb.Append("words, and add nothing. Write spoken set ");
+        sb.Append("phrases as their common abbreviations, always in lowercase, even at the start of a sentence (\"oh my god\" -> ");
+        sb.Append("\"omg\", \"by the way\" -> \"btw\", \"to be honest\" -> \"tbh\", \"I don't know\" -> \"idk\").");
+        if (tone == Tone.Casual)
+        {
+            sb.Append(" Casual: fillers still go, and a few long everyday words may be clipped the way people text them ");
+            sb.Append("(\"evening\" -> \"eve\", \"tomorrow\" -> \"tmrw\", \"probably\" -> \"prob\"); every other word stays whole ");
+            sb.Append("(\"you\", not \"u\"; \"second\", not \"2nd\"; \"Tuesday\", not \"tues\").");
+        }
+        else
+        {
+            sb.Append(" Do not clip ordinary words (keep \"evening\", \"tomorrow\").");
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// The abbreviations <see cref="ConciseInstruction"/> asks for, written in lowercase whatever the model did. Only as
+    /// words of prose: not joined to a letter, digit or the marks of a URL, path, address or identifier
+    /// ("example.com/FYI", "FYI.txt").
+    /// </summary>
+    [GeneratedRegex(@"(?<![\w/.@:#=\-])(?i:omg|btw|tbh|idk|imo|fyi|ngl|tbf|lol)(?![\w/@=\-]|[.:]\w)")]
+    private static partial Regex Abbreviations();
+
+    /// <summary>
+    /// The user wants these always in lowercase, even starting a sentence ("Btw" -> "btw"): a guarantee, not a request.
+    /// A dictionary term written exactly so (<paramref name="keepAsIs"/>, "FYI" say) keeps its capitals, as the prompt
+    /// promises.
+    /// </summary>
+    public static string LowercaseAbbreviations(string text, IReadOnlyCollection<string>? keepAsIs = null) =>
+        Abbreviations().Replace(text, m => keepAsIs?.Contains(m.Value) == true ? m.Value : m.Value.ToLowerInvariant());
+
+    private static string ConciseExample(Tone tone) =>
+        "Input: oh my god so I was thinking um you know about the thing on saturday evening and I was just wondering if " +
+        "you might be able to bring the speakers because ours are broken and the party starts at eight\n" +
+        (tone == Tone.Casual
+            ? "Output: omg, could you bring the speakers on Saturday eve? Ours are broken and the party starts at 8."
+            : "Output: omg, could you bring the speakers on Saturday evening? Ours are broken and the party starts at 8.");
 
     public static string LevelInstruction(CleanupLevel level) => level switch
     {

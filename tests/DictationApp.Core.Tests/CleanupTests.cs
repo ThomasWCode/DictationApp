@@ -192,6 +192,63 @@ public class PromptBuilderTests
     }
 }
 
+public class ShortenTests
+{
+    private static PromptContext Ctx(Tone tone) => new(CleanupLevel.Medium, tone, [], "WhatsApp", null, null, Concise: true);
+
+    [Fact]
+    public void Shorten_keeps_every_detail_and_clips_words_only_in_casual()
+    {
+        var neutral = PromptBuilder.BuildSystemPrompt(Ctx(Tone.Neutral));
+        foreach (var part in new[] { "Keep EVERY detail", "\"oh my god\" -> \"omg\"", "always in lowercase", "Do not clip ordinary words", "never drop a detail" })
+        {
+            Assert.Contains(part, neutral);
+        }
+
+        Assert.DoesNotContain("Cleanup level:", neutral);
+        Assert.DoesNotContain("±20%", neutral);
+        Assert.DoesNotContain("\"evening\" -> \"eve\"", neutral);
+        var casual = PromptBuilder.BuildSystemPrompt(Ctx(Tone.Casual));
+        Assert.Contains("\"evening\" -> \"eve\"", casual);
+        Assert.Contains("Saturday eve?", casual);
+        Assert.Contains("\"you\", not \"u\"", casual);
+    }
+
+    [Fact]
+    public void Shortened_abbreviations_are_always_lowercase() => Assert.Equal(
+        "btw, the train is late. tbh I'm glad. omg! Bob and Tbilisi stay.",
+        PromptBuilder.LowercaseAbbreviations("Btw, the train is late. TBH I'm glad. OMG! Bob and Tbilisi stay."));
+
+    [Fact]
+    public void Lowercasing_leaves_urls_identifiers_and_dictionary_terms_alone() => Assert.Equal(
+        "See https://example.com/FYI and FYI.txt, user@OMG.org, my-IDK-id. FYI stays; btw goes.",
+        PromptBuilder.LowercaseAbbreviations("See https://example.com/FYI and FYI.txt, user@OMG.org, my-IDK-id. FYI stays; BTW goes.", ["FYI"]));
+
+    [Fact]
+    public void Shortening_may_go_further_than_a_cleanup_but_not_into_an_answer()
+    {
+        const string rambling = "so um basically what I wanted to say was that you know the meeting is moved to thursday at three " +
+            "and I mean it is in the same room as before so yeah that is pretty much it really I think";
+        const string shortened = "The meeting is moved to Thursday at 3, same room as before.";
+        Assert.False(OutputValidator.Validate(rambling, shortened).IsValid);
+        Assert.True(OutputValidator.Validate(rambling, shortened, concise: true).IsValid);
+        Assert.False(OutputValidator.Validate(rambling, "Sure, I can help you reschedule the meeting.", concise: true).IsValid);
+    }
+
+    [Fact]
+    public void Shortened_abbreviations_count_as_the_speakers_words()
+    {
+        const string raw = "Oh my god, I don't know about tomorrow evening.";
+        Assert.False(OutputValidator.Validate(raw, "omg, idk about tmrw eve.").IsValid);
+        Assert.True(OutputValidator.Validate(raw, "omg, idk about tmrw eve.", concise: true).IsValid);
+        Assert.False(OutputValidator.Validate(raw, "Sure, I can help you plan tomorrow evening.", concise: true).IsValid);
+    }
+
+    [Fact]
+    public void A_transcript_that_already_abbreviates_or_names_eve_still_matches() =>
+        Assert.True(OutputValidator.Validate("um so Eve texted omg omg omg back to Eve", "Eve texted omg omg omg back to Eve.", concise: true).IsValid);
+}
+
 public class PostProcessorRouterTests
 {
     [Fact]

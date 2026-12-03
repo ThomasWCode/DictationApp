@@ -13,6 +13,9 @@ public static partial class OutputValidator
     public const double MaxLengthRatio = 2.5;
     public const double MinLengthRatio = 0.4;
 
+    /// <summary>Shortened (Tab while holding the chord), a long rambling dictation may legitimately come back much shorter.</summary>
+    public const double MinLengthRatioConcise = 0.15;
+
     /// <summary>
     /// Below this share of the output's words found in the transcript, the output is an answer or a refusal, not a
     /// cleanup. Real cleanups keep at least 80% (328 of them on the phone, Medium); the answers and refusals that were
@@ -30,7 +33,7 @@ public static partial class OutputValidator
         "sorry", "i can't", "i cannot", "i'm unable", "i am unable", "unfortunately", "i won't",
     ];
 
-    public static ValidationResult Validate(string rawInput, string? modelOutput)
+    public static ValidationResult Validate(string rawInput, string? modelOutput, bool concise = false)
     {
         if (modelOutput is null)
         {
@@ -63,12 +66,15 @@ public static partial class OutputValidator
             return new ValidationResult(false, text, $"too-long:{ratio:0.00}");
         }
 
-        if (inputLen >= 20 && ratio < MinLengthRatio)
+        if (inputLen >= 20 && ratio < (concise ? MinLengthRatioConcise : MinLengthRatio))
         {
             return new ValidationResult(false, text, $"too-short:{ratio:0.00}");
         }
 
-        if (WordOverlap(rawInput, text) is { } overlap && overlap < MinWordOverlap)
+        // Shortened, the speaker's "oh my god" may come back as "omg": both sides are compared written out, so a
+        // transcript that already says "omg" or names Eve still matches itself.
+        var overlapOf = concise ? WordOverlap(ExpandShortenings(rawInput), ExpandShortenings(text)) : WordOverlap(rawInput, text);
+        if (overlapOf is { } overlap && overlap < MinWordOverlap)
         {
             return new ValidationResult(false, text, $"not-the-transcript:{overlap:0.00}");
         }
@@ -108,6 +114,23 @@ public static partial class OutputValidator
         (new Regex(@"\b(\w+)'ll\b"), "$1 will"),
         (new Regex(@"\b(\w+)'d\b"), "$1 would"),
     ];
+
+    /// <summary>
+    /// The abbreviations and clipped words the shorten prompt asks for, and ones the model was seen to use. Not those
+    /// that are also words ("sat", "sun", "min"): written out, a faithful answer would look less like the transcript.
+    /// </summary>
+    private static readonly Dictionary<string, string> Shortenings = new(StringComparer.Ordinal)
+    {
+        ["omg"] = "oh my god", ["btw"] = "by the way", ["tbh"] = "to be honest", ["idk"] = "i do not know",
+        ["imo"] = "in my opinion", ["fyi"] = "for your information", ["ngl"] = "not going to lie", ["tbf"] = "to be fair",
+        ["eve"] = "evening", ["tmrw"] = "tomorrow", ["prob"] = "probably", ["mins"] = "minutes", ["tues"] = "tuesday",
+        ["weds"] = "wednesday", ["thurs"] = "thursday",
+    };
+
+    private static readonly Regex Shortening = new(@"\b(?i:" + string.Join("|", Shortenings.Keys) + @")\b");
+
+    /// <summary><paramref name="text"/> with each shortening written out, for comparing a shortened answer with the transcript.</summary>
+    public static string ExpandShortenings(string text) => Shortening.Replace(text, m => Shortenings[m.Value.ToLowerInvariant()]);
 
     /// <summary>True when the transcript, past its opening fillers (or with them), starts with <paramref name="phrase"/>.</summary>
     private static bool SpeakerOpensWith(List<string> spoken, List<string> phrase) =>

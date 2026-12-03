@@ -70,6 +70,9 @@ public sealed class DictationRecord
 
     public bool AiEditUndone { get; set; }
 
+    /// <summary>Finished shortened (Tab while holding the chord; the phone's →| button): a retry shortens it too.</summary>
+    public bool Shortened { get; set; }
+
     public bool HasAudio => !string.IsNullOrEmpty(AudioPath);
 
     public bool CanUndoAiEdit => !AiEditUndone && CleanedText.Length > 0 && !string.Equals(CleanedText, RawTranscript, StringComparison.Ordinal);
