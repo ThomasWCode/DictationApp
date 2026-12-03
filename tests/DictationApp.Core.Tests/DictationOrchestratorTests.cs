@@ -531,6 +531,28 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Closing_the_app_during_the_cleanup_keeps_the_transcription_cost()
+    {
+        _post.Gate = new TaskCompletionSource();
+        await StartAsync();
+        _hotkey.PressChord();
+        await WaitForState(DictationState.Arming);
+        _transcriber.CompleteConnect();
+        await WaitForState(DictationState.Recording);
+        _capture.Emit(1);
+        _transcriber.RaiseTurn(0, "Keep my cost.", endOfTurn: true, formatted: true);
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        _hotkey.ReleaseChord();
+        await WaitForState(DictationState.PostProcessing);
+
+        await _orchestrator.StopAsync(CancellationToken.None);
+
+        var record = Assert.Single(_history.Records);
+        Assert.Equal(DictationOrchestrator.InterruptedReason, record.FailureReason);
+        Assert.True(record.CostEstimate > 0m, $"cost {record.CostEstimate}");
+    }
+
+    [Fact]
     public async Task Closing_the_app_mid_dictation_keeps_it_for_retry()
     {
         await StartAsync();
@@ -1230,6 +1252,31 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task The_cleanup_starts_once_the_closing_turn_is_in_before_the_summary()
+    {
+        _transcriber.SummaryGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await StartAsync();
+        _hotkey.PressChord();
+        await WaitForState(DictationState.Arming);
+        _transcriber.CompleteConnect();
+        await WaitForState(DictationState.Recording);
+        _capture.Emit(1);
+        _transcriber.RaiseTurn(0, "Early words.", endOfTurn: true, formatted: true);
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        _hotkey.ReleaseChord();
+
+        // Pasted while the summary is still on its way.
+        await WaitFor(() => _inserter.LastText is not null, "pasted before the summary");
+        _transcriber.SummaryGate.SetResult();
+        await WaitForIdleSession();
+
+        var record = Assert.Single(_history.Records);
+        Assert.Equal("Early words.", record.RawTranscript);
+        // The summary still sets the billed length (2 s), once it arrives.
+        Assert.Equal(CostEstimator.SttCost(_settings.Current.SpeechModel, TimeSpan.FromSeconds(2)) + CostEstimator.LlmCost(null, null, null), record.CostEstimate);
+    }
+
+    [Fact]
     public async Task An_automatic_retry_copies_the_text_and_drops_audio_kept_only_for_it()
     {
         await _settings.UpdateAsync(s => s.StoreAudio = false);
@@ -1587,7 +1634,24 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
         /// <summary>The audio the Termination summary says was processed.</summary>
         public double ProcessedSeconds { get; set; } = 1.5;
 
-        public Task<TerminationMessage?> ShutdownAsync(TimeSpan hardCap, CancellationToken ct)
+        /// <summary>When set, the closing turn is reported at once and the summary waits for this gate (the real order).</summary>
+        public TaskCompletionSource? SummaryGate { get; set; }
+
+        public async Task<TerminationMessage?> ShutdownAsync(TimeSpan hardCap, CancellationToken ct, Action? turnsClosed = null)
+        {
+            if (SummaryGate is { } gate)
+            {
+                ShutdownCalled = true;
+                IsConnected = false;
+                turnsClosed?.Invoke();
+                await gate.Task;
+                return new TerminationMessage { AudioDurationSeconds = 1.5, SessionDurationSeconds = 2 };
+            }
+
+            return await ShutdownWithoutTurnsAsync();
+        }
+
+        private Task<TerminationMessage?> ShutdownWithoutTurnsAsync()
         {
             ShutdownCalled = true;
             IsConnected = false;

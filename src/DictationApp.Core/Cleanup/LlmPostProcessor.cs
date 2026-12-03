@@ -32,6 +32,11 @@ public sealed class LlmPostProcessor : ITextPostProcessor
     public static readonly TimeSpan TotalTimeout = TimeSpan.FromSeconds(8);
     private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(15);
 
+    /// <summary>How long a connection stays warm after a call (connections idle longer may have been closed).</summary>
+    public static readonly TimeSpan WarmWindow = TimeSpan.FromSeconds(30);
+
+    private long _lastCallTicks;
+
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly IApiKeyProvider _keys;
     private readonly ISettingsStore _settings;
@@ -191,8 +196,11 @@ public sealed class LlmPostProcessor : ITextPostProcessor
                     continue;
                 }
 
-                _logger.LogInformation("LLM cleanup via {Model} in {Elapsed} ms (level={Level}, tone={Tone}, pauses={Pauses}, stop={Stop}, tokens={Prompt}+{Completion})", model, sw.ElapsedMilliseconds, request.Level, request.Tone, pauseMarkers, stop ?? "none", message.Usage.InputTokens, message.Usage.OutputTokens);
-                return new PostProcessResult(validation.Text, true, model, null, (int)message.Usage.InputTokens, (int)message.Usage.OutputTokens, configurationProblem);
+                var cacheRead = (int)(message.Usage.CacheReadInputTokens ?? 0);
+                var cacheWrite = (int)(message.Usage.CacheCreationInputTokens ?? 0);
+                Volatile.Write(ref _lastCallTicks, _time.GetTimestamp());
+                _logger.LogInformation("LLM cleanup via {Model} in {Elapsed} ms (level={Level}, tone={Tone}, pauses={Pauses}, stop={Stop}, tokens={Prompt}+{Completion}, cache read {Read} write {Write})", model, sw.ElapsedMilliseconds, request.Level, request.Tone, pauseMarkers, stop ?? "none", message.Usage.InputTokens, message.Usage.OutputTokens, cacheRead, cacheWrite);
+                return new PostProcessResult(validation.Text, true, model, null, (int)message.Usage.InputTokens, (int)message.Usage.OutputTokens, configurationProblem, cacheRead, cacheWrite);
             }
             catch (AnthropicApiException ex)
             {
@@ -281,6 +289,36 @@ public sealed class LlmPostProcessor : ITextPostProcessor
     }
 
     /// <summary>
+    /// Makes the connection to the API ready while the user speaks: a token count (free, no model run) on the client the
+    /// cleanup will use, so the call after the release finds the TLS connection open. Skipped when a call went out in
+    /// the last <see cref="WarmWindow"/> (the connection is still pooled) or without a key; failures are ignored.
+    /// </summary>
+    public async Task WarmUpAsync(CancellationToken ct)
+    {
+        var key = _keys.GetLlmApiKey();
+        var models = ModelChain(null);
+        var last = Volatile.Read(ref _lastCallTicks);
+        if (string.IsNullOrEmpty(key) || models.Count == 0 || (last != 0 && _time.GetElapsedTime(last) < WarmWindow))
+        {
+            return;
+        }
+
+        Volatile.Write(ref _lastCallTicks, _time.GetTimestamp());
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(ProbeTimeout);
+            await CreateClient(key, ProbeTimeout).Messages.CountTokens(
+                new MessageCountTokensParams { Model = models[0], Messages = [new UserMessageParam { Content = "warm up" }] },
+                timeout.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            _logger.LogDebug(ex, "Warming the cleanup connection failed");
+        }
+    }
+
+    /// <summary>
     /// A failure that will repeat on every dictation until the settings change: the key is rejected (401), the key may
     /// not use this model (403), or the model does not exist or was retired (404, or 400 naming the model). Worth telling
     /// the user once even when a fallback model covered for it. Null for passing trouble (rate limits, overload, timeouts, 5xx).
@@ -309,7 +347,9 @@ public sealed class LlmPostProcessor : ITextPostProcessor
     {
         Model = model,
         MaxTokens = MaxTokensFor(transcript),
-        System = systemPrompt,
+        // Cached: the same app and settings send the same prompt, so the next dictation reads it at a tenth of the price
+        // and a little faster (about 1,000 tokens, over Haiku 5.5's 512-token minimum).
+        System = new List<TextBlockParam> { new() { Text = systemPrompt, CacheControl = new CacheControlEphemeral() } },
         Messages = [new UserMessageParam { Content = UserMessage(transcript) }],
         Thinking = ThinkingConfigFor(model),
         OutputConfig = OutputConfigFor(model),

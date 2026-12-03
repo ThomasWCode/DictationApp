@@ -27,7 +27,9 @@ public interface IStreamingTranscriber : IAsyncDisposable
     /// Graceful shutdown: silence tail → ForceEndpoint → wait for end_of_turn → Terminate → wait for
     /// Termination, bounded by <paramref name="hardCap"/>. Returns the Termination summary when received.
     /// </summary>
-    Task<TerminationMessage?> ShutdownAsync(TimeSpan hardCap, CancellationToken ct);
+    /// <remarks><paramref name="turnsClosed"/> is called as soon as the closing turn is in (the transcript is then whole),
+    /// before the Termination summary, so the caller can go on while the session ends.</remarks>
+    Task<TerminationMessage?> ShutdownAsync(TimeSpan hardCap, CancellationToken ct, Action? turnsClosed = null);
 
     /// <summary>Closes the socket immediately without the handshake (cancel / short tap).</summary>
     Task AbortAsync();

@@ -290,7 +290,7 @@ public sealed class DictationOrchestrator : BackgroundService
             record.Status = copy ? RecordStatus.CopiedOnly : RecordStatus.Transcribed;
             record.FailureReason = result.Applied ? null : result.FailureReason;
             record.UpdatedAt = _time.GetUtcNow();
-            record.CostEstimate += CostEstimator.LlmCost(result.Model, result.PromptTokens, result.CompletionTokens);
+            record.CostEstimate += CostEstimator.LlmCost(result.Model, result.PromptTokens, result.CompletionTokens, result.CacheReadTokens, result.CacheWriteTokens);
             // The recording was kept only so it could be transcribed: with "Store audio" off it goes now that it has been.
             var audio = record.AudioPath;
             var dropAudio = !settings.StoreAudio;
@@ -685,6 +685,10 @@ public sealed class DictationOrchestrator : BackgroundService
             capture.Start();
             session.Mark("mic");
 
+            // The cleanup's connection (and, the first time, its client) is made ready while the user speaks, so the
+            // call after the release does not pay for it.
+            _ = _postProcessor.WarmUpAsync(CancellationToken.None);
+
             // 2. The stream to AssemblyAI: it connects (its ~0.8 s TLS and session setup overlaps the window lookup below)
             // and reconnects whenever the connection cannot be made or drops, while the microphone keeps recording. A
             // network problem never ends the recording; it is told when the user finishes (see StreamAsync).
@@ -806,26 +810,40 @@ public sealed class DictationOrchestrator : BackgroundService
                 return;
             }
 
-            TerminationMessage? termination;
-            try
+            // The handshake runs on while the cleanup starts: once the closing turn is in, the transcript is whole and
+            // only the Termination summary (the billed length) is still to come. Without a closing turn in time, the
+            // whole handshake is waited for as before, so a tail still on its way is not lost.
+            var turnsClosed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var handshake = transcriber.ShutdownAsync(HandshakeCap, ct, () => turnsClosed.TrySetResult());
+            // Not with a backlog: its summary must be read before the transcript can be trusted (see below).
+            var early = streamEnd.BacklogMs <= BacklogToleranceMs && await Task.WhenAny(turnsClosed.Task, handshake).ConfigureAwait(false) == turnsClosed.Task;
+            TerminationMessage? termination = null;
+            if (early)
             {
-                termination = await transcriber.ShutdownAsync(HandshakeCap, ct).ConfigureAwait(false);
+                session.Mark("turns");
             }
-            catch (Exception ex) when (ex is System.Net.WebSockets.WebSocketException or IOException or System.Net.Http.HttpRequestException)
+            else
             {
-                await SaveForRetryAsync(session, record, capture, sink, ex).ConfigureAwait(false);
-                return;
-            }
+                try
+                {
+                    termination = await handshake.ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is System.Net.WebSockets.WebSocketException or IOException or System.Net.Http.HttpRequestException)
+                {
+                    await SaveForRetryAsync(session, record, capture, sink, ex).ConfigureAwait(false);
+                    return;
+                }
 
-            ct.ThrowIfCancellationRequested(); // shutdown treats the app closing like its time cap and returns null
-            session.Mark("handshake");
+                ct.ThrowIfCancellationRequested(); // shutdown treats the app closing like its time cap and returns null
+                session.Mark("handshake");
 
-            // A socket fault after the last frame went out: without a Termination summary the transcript may be missing
-            // its tail, so it is kept for a retry rather than pasted.
-            if (termination is null && streamEnd.Fault!.Task.IsCompleted)
-            {
-                await SaveForRetryAsync(session, record, capture, sink, streamEnd.Fault.Task.Result).ConfigureAwait(false);
-                return;
+                // A socket fault after the last frame went out: without a Termination summary the transcript may be
+                // missing its tail, so it is kept for a retry rather than pasted.
+                if (termination is null && streamEnd.Fault!.Task.IsCompleted)
+                {
+                    await SaveForRetryAsync(session, record, capture, sink, streamEnd.Fault.Task.Result).ConfigureAwait(false);
+                    return;
+                }
             }
 
             // Audio sent again after a long outage could not all be kept: words may be missing, so the whole recording is
@@ -845,14 +863,15 @@ public sealed class DictationOrchestrator : BackgroundService
                 return;
             }
 
-            if (termination is null)
+            if (termination is null && !early)
             {
                 _logger.LogWarning("No Termination summary from the streaming session; the transcript may be missing its last words");
             }
-            var audioSeconds = termination?.AudioDurationSeconds ?? session.AudioDuration.TotalSeconds;
             record.DurationMs = (int)(session.AudioDuration.TotalMilliseconds);
-            // After a reconnection the last session's summary covers only its part: the recording's length is the estimate.
-            record.CostEstimate = CostEstimator.SttCost(settings.SpeechModel, session.Connections > 1 ? session.AudioDuration : BilledDuration(termination, TimeSpan.FromSeconds(audioSeconds)));
+
+            // The transcription is paid for now: if the app closes during the cleanup, the record keeps its cost. Without
+            // the summary yet (the early start), the recording's length stands in until it arrives.
+            record.CostEstimate = SttCostOf(session, settings.SpeechModel, termination);
             var rawText = session.Assembler.FinalText;
             record.RawTranscript = rawText;
             if (!session.Assembler.HasOpenTurn && session.Assembler.ClosedText != rawText)
@@ -890,7 +909,6 @@ public sealed class DictationOrchestrator : BackgroundService
             record.CleanedText = result.Applied ? result.Text : string.Empty;
             record.LlmModel = result.Model;
             record.FailureReason = result.Applied ? null : result.FailureReason;
-            record.CostEstimate += CostEstimator.LlmCost(result.Model, result.PromptTokens, result.CompletionTokens);
             var badge = result.Applied || !PostProcessorRouter.NeedsLlm(session.Level, session.Tone) ? null : "cleanup skipped";
             _machine.Fire(DictationTrigger.PostProcessed);
 
@@ -944,6 +962,22 @@ public sealed class DictationOrchestrator : BackgroundService
                     break;
             }
 
+            // The summary has long arrived by now (it was on its way during the cleanup); it only sets the cost.
+            if (early)
+            {
+                try
+                {
+                    termination = await handshake.WaitAsync(TimeSpan.FromSeconds(1), _time, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is TimeoutException or System.Net.WebSockets.WebSocketException or IOException or System.Net.Http.HttpRequestException)
+                {
+                    _logger.LogDebug(ex, "No Termination summary after the closing turn");
+                }
+            }
+
+            var audioSeconds = termination?.AudioDurationSeconds ?? session.AudioDuration.TotalSeconds;
+            record.CostEstimate = SttCostOf(session, settings.SpeechModel, termination)
+                + CostEstimator.LlmCost(result.Model, result.PromptTokens, result.CompletionTokens, result.CacheReadTokens, result.CacheWriteTokens);
             record.UpdatedAt = _time.GetUtcNow();
             if (await SaveRecordAsync(record).ConfigureAwait(false))
             {
@@ -1354,6 +1388,16 @@ public sealed class DictationOrchestrator : BackgroundService
     /// record with its audio and the words heard so far, so Retry can finish it after the restart. No network call, no
     /// paste, no toast; this has to fit in the host's shutdown time.
     /// </summary>
+    /// <summary>
+    /// What the transcription cost: the summary's billed length, or the recording's without a summary. After a
+    /// reconnection the last session's summary covers only its part, so the recording's length is the estimate.
+    /// </summary>
+    private static decimal SttCostOf(DictationSession session, string speechModel, TerminationMessage? termination)
+    {
+        var audio = termination is null ? session.AudioDuration : TimeSpan.FromSeconds(termination.AudioDurationSeconds);
+        return CostEstimator.SttCost(speechModel, session.Connections > 1 ? session.AudioDuration : BilledDuration(termination, audio));
+    }
+
     private async Task SaveInterruptedAsync(DictationSession session, DictationRecord record, IAudioCapture? capture, IAudioSink? sink, IStreamingTranscriber? transcriber)
     {
         _logger.LogWarning("DictationApp closed during a dictation (state {State}); keeping it for Retry", _machine.State);
