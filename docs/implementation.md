@@ -98,17 +98,19 @@ build/make_icon.py, build/app.ico, build/pack.ps1
 
 - `PromptBuilder` is a string template of the plan's prompt with the level and tone instructions and one
   few-shot pair per level.
-- `LlmPostProcessor` posts to an OpenAI-compatible `chat/completions` endpoint, Groq's
-  `https://api.groq.com/openai/v1/` by default (`LlmBaseUrl` setting), with `Authorization: Bearer <Groq key>`
-  through `IHttpClientFactory`. Budgets are enforced with linked `CancellationTokenSource`s cancelled by
+- `LlmPostProcessor` calls Anthropic's Messages API through the official `Anthropic` NuGet SDK, on the app's named
+  `IHttpClientFactory` client (so the tests script the HTTP layer) with the SDK's own retries off;
+  `https://api.anthropic.com` by default (`LlmBaseUrl` setting). The transcript is the user message inside
+  `<transcript>` tags; no `temperature` is sent (Haiku 5.5 rejects it), thinking is disabled and effort low, per
+  model (`ThinkingFor`). Budgets are enforced with linked `CancellationTokenSource`s cancelled by
   `TimeProvider.CreateTimer`, so the tests drive both the per-attempt and total timeouts with a
   `FakeTimeProvider`. A 401 aborts the chain (a rejected key will not get better with another model); a 403 (a
-  model the key may not use), 429 rate limits, other 4xx/5xx, timeouts, a reply whose `finish_reason` is not `stop`
-  (cut off at the token limit, filtered) and invalid output move to the next model. The failure reason keeps every
-  attempt; a 401/403/unknown-model answer is also returned as `ConfigurationProblem`, which the orchestrator toasts
-  once per run. Models whose name contains `gpt-oss` are sent `reasoning_effort: "low"`; the response's `reasoning`
-  field is ignored and only `message.content` is used. (Version 0.1.0 used the AssemblyAI LLM Gateway; the user's account has no access
-  to it, so 0.2.0 moved cleanup to Groq's free tier and settings files are migrated to the new model IDs.)
+  model the key may not use), 429 rate limits, 529 overload, other 4xx/5xx, timeouts, a reply whose stop reason is
+  not `end_turn` (cut off at the token limit, refused) and invalid output move to the next model. The failure reason
+  keeps every attempt; a 401/403/unknown-model answer is also returned as `ConfigurationProblem`, which the
+  orchestrator toasts once per run. Text blocks are read by type, never by position. (Version 0.1.0 used the
+  AssemblyAI LLM Gateway; the user's account has no access to it, so 0.2.0 moved cleanup to Groq's free tier, and
+  0.5.0 to Anthropic; settings files are migrated to the new model IDs each time, schema 4 for the last.)
 - `OutputValidator.Strip` removes code fences and surrounding quotes; `Validate` applies the banned-prefix and
   length-ratio rules (skipped for inputs under 20 characters where ratios are meaningless).
 - `PostProcessorRouter` sends None+Neutral to `PassthroughPostProcessor` (regex normaliser only, no network).

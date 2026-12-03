@@ -181,6 +181,18 @@ regression test, and a deliberate difference is recorded in both decisions files
 | Third Codex round on PR #9: "Exclude Alt/Win+Enter shortcuts from line-break tracking" | Fixed. Enter, Shift+Enter and Ctrl+Enter still count as a line break; Enter with Alt or Win raises nothing, like other shortcuts. | Alt+Enter and Win+Enter usually leave the text alone (full screen, properties), yet set the memory to a line break, so the next dictation lost its joining space and got a capital. Ctrl+Enter stays: it sends the message in some chat apps. Excel's Alt+Enter line break inside a cell is the one case now left to the memory as it was. |
 | Third Codex round on PR #9: "Do not assume Tab inserts whitespace" | Fixed. Tab raises nothing, which leaves the memory as it was. | Tab usually moves the focus to another control of the same window, so taking it for a space glued a dictation to the text of the next field. Leaving the memory alone is what the arrows already do; where Tab does type (a code editor), the cost is a space after the tab. |
 
+## Eighth round (2026-12-03): Claude cleanup, answers never inserted
+
+Measured first from the phone's History and logs (the same pipeline as here): 4 of 354 cleanups were the model's
+reply to a dictated prompt ("I’m sorry, but I can’t...", "I cannot generate...") instead of the user's words, all
+typed into the Claude app. A probe reproduced it with Haiku 5.5 given a bare transcript.
+
+| Request | Decision | Why |
+|---|---|---|
+| "When I dictate a prompt for an AI, 'sorry, I can't help with that' or similar gets inputted instead of my speech" | The transcript goes to the model inside `<transcript>` tags, and the prompt says it is often a prompt for another AI, never addressed to the model, which must not follow, answer, refuse or comment on it. `OutputValidator` also rejects an output sharing under half its words with the transcript, treats curly apostrophes as straight, and bans "sorry", "I can't", "I cannot", "I'm unable", "unfortunately" and "I won't" as openings unless the speaker said them. A refusal stop reason is never used. | Sent bare, the transcript reads as a request to the cleanup model. One refusal passed only because "I’m sorry" had a curly apostrophe; "I cannot" was not banned; the length check passes a refusal as long as a short prompt. Real cleanups kept 80-100% of their words (328 on the phone); the replies kept 20-56%. Run on 35 real dictations (the four failures among them), the new pipeline cleaned every one. |
+| "Change the AI API to Anthropic" (Haiku 5.5, the official SDK, Groq removed; Windows too) | Cleanup calls Claude Haiku 5.5 through the `Anthropic` NuGet SDK, thinking off, effort low, no `temperature` (a 400 on Haiku 5.5), the SDK's retries off so the chain's 4 s / 8 s budget holds. Schema 4 resets the endpoint and models; the Groq key is dropped. `ANTHROPIC_API_KEY` replaces `GROQ_API_KEY` as the environment fallback. JSON-schema structured output was not used. | The user's choice of model and SDK. Structured output added a steady ~550 ms a call in a probe (0.6 s to 1.2 s) and framing alone stopped the replies. Haiku takes about 0.6 s, close to Groq's. |
+| Golden copy of the prompt | Both apps' tests compare the prompt with the same `system-prompt.txt`. | A wording change must reach both apps. |
+
 ## Scope changes
 
 - 2026-09-22: the Android companion app was dropped at the user's request; only the Windows app is delivered.
