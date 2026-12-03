@@ -102,6 +102,7 @@ runs the whole pipeline with a WAV in place of the microphone and pastes into wh
 | Mic blocked in Settings > Privacy | Toast with link to ms-settings:privacy-microphone | |
 | Mic muted / silent | Toast "No sound from microphone" after 2 s | |
 | Fresh install (Setup.exe) | Installs to %LOCALAPPDATA%, first-run wizard shown | |
-| Autostart on | Run key present; app starts minimised at sign-in | |
+| Autostart on | Task "DictationApp autostart (<user>)" present, no Run key entry; app is in the tray as soon as you sign in | |
+| App priority | Task Manager › Details: DictationApp at Normal priority, no Efficiency mode leaf | |
 | v+1 release | Update downloaded; applied on restart | |
-| Uninstall | Run key removed | |
+| Uninstall | Logon task and Run key entry removed | |

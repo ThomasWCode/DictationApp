@@ -178,10 +178,13 @@ what was changed in the window, so terms, remembered styles and use counts chang
 - A three-step wizard (AssemblyAI and Anthropic keys with test, microphone meter, hotkey test with a Ctrl+Alt
   alternative) runs on first start or when no AssemblyAI key is configured. The hotkey test only watches the chord:
   nothing is recorded, uploaded, pasted or stored.
-- Autostart is on by default. An installed build re-registers the per-user Run key (launching
-  `DictationApp.exe --minimized`) every time it starts, so after installing once the app is simply there in the
-  tray after every sign-in; no terminal, no shortcut. Development builds only register when the Settings
-  checkbox is saved.
+- Autostart is on by default. An installed build re-registers a per-user Task Scheduler logon task, "DictationApp
+  autostart (<user>)" (launching `DictationApp.exe --minimized`), every time it starts, so after installing once
+  the app is simply there in the tray after every sign-in; no terminal, no shortcut. The task starts it as you sign
+  in; the Run key it replaces made Windows hold it back 16–31 s, and a press before then did nothing. The task never
+  stops the app, also runs on battery, and runs it at normal priority; if Task Scheduler refuses, the Run key is used
+  instead. An older version's Run key entry is moved to the task, and uninstalling removes both. Development builds
+  only register when the Settings checkbox is saved.
 - Updates (installed builds only): the app checks GitHub Releases 45 s after start and then daily, and the
   tray menu's "Check for updates…" checks on demand. A newer release is downloaded straight away (a toast says
   so) and a "Restart to update to x.y.z" entry appears in the tray menu. Choose it to apply immediately, or do
