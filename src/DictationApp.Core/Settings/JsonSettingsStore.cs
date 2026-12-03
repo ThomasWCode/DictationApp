@@ -147,6 +147,18 @@ public sealed class JsonSettingsStore : ISettingsStore
             _logger.LogInformation("Migrated settings to schema v3: removed {Removed} seeded app rules, kept {Kept}", before - settings.AppRules.Count, settings.AppRules.Count);
         }
 
+        // Schema 4: cleanup moved from Groq to Anthropic. Groq's endpoint and model names mean nothing to the new API, so
+        // they are replaced by the defaults; the Groq key goes with its member.
+        if (settings.SchemaVersion < 4)
+        {
+            var d = new AppSettings();
+            settings.LlmBaseUrl = d.LlmBaseUrl;
+            settings.LlmModel = d.LlmModel;
+            settings.LlmFallbackModels = d.LlmFallbackModels;
+            settings.SchemaVersion = 4;
+            _logger.LogInformation("Migrated settings to schema v4: cleanup endpoint and models reset for Anthropic");
+        }
+
         return settings;
     }
 

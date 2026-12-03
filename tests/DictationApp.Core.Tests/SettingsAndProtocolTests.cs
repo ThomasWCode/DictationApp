@@ -210,23 +210,23 @@ public sealed class JsonSettingsStoreTests : IDisposable
     }
 
     [Fact]
-    public void Groq_key_is_resolved_separately_from_the_assemblyai_key()
+    public void Anthropic_key_is_resolved_separately_from_the_assemblyai_key()
     {
         var store = Substitute.For<ISettingsStore>();
         var secrets = Substitute.For<ISecretStore>();
-        store.Current.Returns(new AppSettings { ApiKeyProtected = "a", GroqApiKeyProtected = "g" });
+        store.Current.Returns(new AppSettings { ApiKeyProtected = "a", AnthropicApiKeyProtected = "g" });
         secrets.Unprotect("a").Returns("assemblyai");
-        secrets.Unprotect("g").Returns("gsk_groq");
+        secrets.Unprotect("g").Returns("sk-ant-stored");
         var provider = new SettingsApiKeyProvider(store, secrets);
         Assert.Equal("assemblyai", provider.GetApiKey());
-        Assert.Equal("gsk_groq", provider.GetLlmApiKey());
+        Assert.Equal("sk-ant-stored", provider.GetLlmApiKey());
 
         var previous = Environment.GetEnvironmentVariable(SettingsApiKeyProvider.LlmEnvironmentVariable);
         try
         {
             store.Current.Returns(new AppSettings());
-            Environment.SetEnvironmentVariable(SettingsApiKeyProvider.LlmEnvironmentVariable, "gsk_env");
-            Assert.Equal("gsk_env", provider.GetLlmApiKey());
+            Environment.SetEnvironmentVariable(SettingsApiKeyProvider.LlmEnvironmentVariable, "sk-ant-env");
+            Assert.Equal("sk-ant-env", provider.GetLlmApiKey());
             Environment.SetEnvironmentVariable(SettingsApiKeyProvider.LlmEnvironmentVariable, null);
             Assert.Null(provider.GetLlmApiKey());
         }
@@ -237,22 +237,40 @@ public sealed class JsonSettingsStoreTests : IDisposable
     }
 
     [Fact]
-    public async Task Schema_v1_settings_migrate_to_groq_models()
+    public async Task Schema_v1_settings_migrate_to_the_current_models()
     {
         Directory.CreateDirectory(_migrationDir);
         var path = Path.Combine(_migrationDir, "settings.json");
         await File.WriteAllTextAsync(path, "{ \"SchemaVersion\": 1, \"LlmModel\": \"gemini-2.5-flash-lite\", \"LlmFallbackModels\": [\"gemini-2.5-flash\"], \"HotkeyMode\": \"Hold\" }");
         var store = new JsonSettingsStore(path, NullLogger<JsonSettingsStore>.Instance);
 
-        Assert.Equal(3, store.Current.SchemaVersion);
+        Assert.Equal(4, store.Current.SchemaVersion);
         Assert.Equal(AppSettings.DefaultLlmModel, store.Current.LlmModel);
         Assert.Equal(AppSettings.DefaultLlmBaseUrl, store.Current.LlmBaseUrl);
-        Assert.Equal("openai/gpt-oss-120b", store.Current.LlmModel);
-        Assert.Contains("qwen/qwen3.8-27b", store.Current.LlmFallbackModels);
+        Assert.Equal("claude-haiku-5-5", store.Current.LlmModel);
+        Assert.Empty(store.Current.LlmFallbackModels);
         Assert.Equal(FlowBarMode.Full, store.Current.FlowBarMode);
 
         // Written back at once, so the next start does not migrate the old file again.
-        Assert.Contains("\"SchemaVersion\": 3", await File.ReadAllTextAsync(path));
+        Assert.Contains("\"SchemaVersion\": 4", await File.ReadAllTextAsync(path));
+        Directory.Delete(_migrationDir, recursive: true);
+    }
+
+    [Fact]
+    public async Task Schema_v3_settings_move_cleanup_from_groq_to_anthropic()
+    {
+        Directory.CreateDirectory(_migrationDir);
+        var path = Path.Combine(_migrationDir, "settings.json");
+        await File.WriteAllTextAsync(path, "{ \"SchemaVersion\": 3, \"GroqApiKeyProtected\": \"old\", \"LlmBaseUrl\": \"https://api.groq.com/openai/v1/\", \"LlmModel\": \"openai/gpt-oss-120b\", \"LlmFallbackModels\": [\"qwen/qwen3.8-27b\"], \"DefaultTone\": \"Formal\" }");
+        var store = new JsonSettingsStore(path, NullLogger<JsonSettingsStore>.Instance);
+
+        Assert.Equal(4, store.Current.SchemaVersion);
+        Assert.Equal("https://api.anthropic.com", store.Current.LlmBaseUrl);
+        Assert.Equal("claude-haiku-5-5", store.Current.LlmModel);
+        Assert.Empty(store.Current.LlmFallbackModels);
+        Assert.False(store.Current.HasAnthropicKey);
+        Assert.Equal(Tone.Formal, store.Current.DefaultTone);
+        Assert.DoesNotContain("groq", await File.ReadAllTextAsync(path), StringComparison.OrdinalIgnoreCase);
         Directory.Delete(_migrationDir, recursive: true);
     }
 
@@ -271,14 +289,14 @@ public sealed class JsonSettingsStoreTests : IDisposable
     }
 
     [Fact]
-    public async Task Schema_v2_settings_are_not_migrated_again()
+    public async Task Schema_v4_settings_are_not_migrated_again()
     {
         Directory.CreateDirectory(_migrationDir);
         var path = Path.Combine(_migrationDir, "settings.json");
-        await File.WriteAllTextAsync(path, "{ \"SchemaVersion\": 2, \"LlmModel\": \"custom/model\", \"FlowBarMode\": \"Minimal\", \"ShowFlowBar\": false }");
+        await File.WriteAllTextAsync(path, "{ \"SchemaVersion\": 4, \"LlmModel\": \"claude-sonnet-5-5\", \"FlowBarMode\": \"Minimal\", \"ShowFlowBar\": false }");
         var store = new JsonSettingsStore(path, NullLogger<JsonSettingsStore>.Instance);
 
-        Assert.Equal("custom/model", store.Current.LlmModel);
+        Assert.Equal("claude-sonnet-5-5", store.Current.LlmModel);
         Assert.Equal(FlowBarMode.Minimal, store.Current.FlowBarMode);
         Directory.Delete(_migrationDir, recursive: true);
     }
@@ -303,7 +321,7 @@ public sealed class JsonSettingsStoreTests : IDisposable
             """);
         var store = new JsonSettingsStore(path, NullLogger<JsonSettingsStore>.Instance);
 
-        Assert.Equal(3, store.Current.SchemaVersion);
+        Assert.Equal(4, store.Current.SchemaVersion);
         Assert.Equal(["WINWORD", "slack", "Code", "notepad"], store.Current.AppRules.Select(r => r.ProcessGlob));
         Assert.Equal(Tone.Formal, store.Current.AppRules[^1].Tone);
         Directory.Delete(_migrationDir, recursive: true);
@@ -332,7 +350,7 @@ public class CostEstimatorTests
     {
         Assert.Equal(0.0075m, CostEstimator.SttCost("universal-3-5-pro", TimeSpan.FromMinutes(1)));
         Assert.Equal(0.0025m, CostEstimator.SttCost("universal-streaming", TimeSpan.FromMinutes(1)));
-        Assert.Equal(0m, CostEstimator.LlmCost("qwen/qwen3.8-27b", 1000, 100)); // Groq free tier
+        Assert.Equal(0.00015m, CostEstimator.LlmCost("claude-haiku-5-5", 1000, 100));
         Assert.Equal(0m, CostEstimator.LlmCost("unknown-model", 1000, 100));
         Assert.Equal(0m, CostEstimator.LlmCost(null, 1000, 100));
     }

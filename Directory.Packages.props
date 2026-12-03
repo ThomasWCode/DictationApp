@@ -19,6 +19,7 @@
     <!-- Core -->
     <PackageVersion Include="Stateless" Version="5.17.0" />
     <PackageVersion Include="Microsoft.Data.Sqlite" Version="8.0.31" />
+    <PackageVersion Include="Anthropic" Version="13.17.0" />
     <!-- Windows -->
     <PackageVersion Include="NAudio" Version="2.2.1" />
     <PackageVersion Include="FlaUI.UIA3" Version="4.0.0" />

@@ -25,27 +25,36 @@ public class LlmPostProcessorTests
             var body = request.Content is null ? string.Empty : await request.Content.ReadAsStringAsync(cancellationToken);
             using var doc = JsonDocument.Parse(body);
             var model = doc.RootElement.GetProperty("model").GetString() ?? string.Empty;
-            Calls.Add((model, body, request.Headers.Authorization?.ToString(), request.RequestUri));
+            // The SDK sends the key as a bearer token (API version 2026-10-21) or, on older versions, as x-api-key.
+            var auth = request.Headers.TryGetValues("x-api-key", out var k) ? k.First() : request.Headers.Authorization?.Parameter;
+            Calls.Add((model, body, auth, request.RequestUri));
             return await script(request, Calls.Count, cancellationToken);
         }
     }
 
-    private static HttpResponseMessage Ok(string content, int prompt = 100, int completion = 20, string? finish = null) =>
+    private static HttpResponseMessage Ok(string content, int prompt = 100, int completion = 20, string? finish = "end_turn") =>
         new(HttpStatusCode.OK)
         {
             Content = new StringContent(JsonSerializer.Serialize(new
             {
-                choices = new[] { new { message = new { role = "assistant", content, reasoning = "thinking…" }, finish_reason = finish } },
-                usage = new { prompt_tokens = prompt, completion_tokens = completion },
+                id = "msg_1",
+                type = "message",
+                role = "assistant",
+                model = "m",
+                content = new[] { new { type = "text", text = content } },
+                stop_reason = finish,
+                stop_sequence = (string?)null,
+                usage = new { input_tokens = prompt, output_tokens = completion },
             }), Encoding.UTF8, "application/json"),
         };
 
-    private static HttpResponseMessage Error(HttpStatusCode status, string body) => new(status) { Content = new StringContent(body) };
+    private static HttpResponseMessage Error(HttpStatusCode status, string type, string message = "x") =>
+        new(status) { Content = new StringContent("{\"type\":\"error\",\"error\":{\"type\":\"" + type + "\",\"message\":\"" + message + "\"}}", Encoding.UTF8, "application/json") };
 
     private static (LlmPostProcessor Processor, ScriptedHandler Handler, FakeTimeProvider Clock) Create(
         Script script,
-        string? apiKey = "gsk_test",
-        string model = "qwen/qwen3.8-27b",
+        string? apiKey = "sk-ant-test",
+        string model = "claude-haiku-5-5",
         string? baseUrl = null,
         params string[] fallbacks)
     {
@@ -62,21 +71,45 @@ public class LlmPostProcessorTests
     }
 
     [Fact]
-    public async Task Calls_groq_with_bearer_key_and_returns_cleaned_text()
+    public async Task Calls_the_messages_api_with_the_key_and_returns_cleaned_text()
     {
         var (p, handler, _) = Create((_, _, _) => Task.FromResult(Ok("I think we should ship on Tuesday.")));
         var result = await p.ProcessAsync("um I think we should ship on tuesday", Request, CancellationToken.None);
 
         Assert.True(result.Applied);
         Assert.Equal("I think we should ship on Tuesday.", result.Text);
-        Assert.Equal("qwen/qwen3.8-27b", result.Model);
+        Assert.Equal("claude-haiku-5-5", result.Model);
         Assert.Equal(100, result.PromptTokens);
         var call = Assert.Single(handler.Calls);
-        Assert.Equal("Bearer gsk_test", call.Auth);
-        Assert.Equal("https://api.groq.com/openai/v1/chat/completions", call.Url!.ToString());
-        Assert.Contains("\"temperature\":0.1", call.Body);
+        Assert.Equal("sk-ant-test", call.Auth);
+        Assert.Equal("https://api.anthropic.com/v1/messages", call.Url!.ToString());
+        // Haiku 5.5 rejects temperature with a 400; thinking off and effort low keep it fast.
+        Assert.DoesNotContain("temperature", call.Body);
+        Assert.Contains("\"thinking\":{\"type\":\"disabled\"}", call.Body);
+        Assert.Contains("\"effort\":\"low\"", call.Body);
         Assert.Contains("LSHTM", call.Body);
-        Assert.DoesNotContain("reasoning_effort", call.Body); // qwen: no reasoning parameter
+        // The transcript is data in tags, never a bare request the model could answer.
+        Assert.Contains("<transcript>\\num I think we should ship on tuesday\\n</transcript>", call.Body.Replace("\\u003C", "<").Replace("\\u003E", ">"));
+    }
+
+    [Fact]
+    public void Each_model_is_asked_not_to_think_in_the_way_it_accepts()
+    {
+        Assert.Equal(LlmPostProcessor.Thinking.Disabled, LlmPostProcessor.ThinkingFor("claude-haiku-5-5"));
+        Assert.Equal(LlmPostProcessor.Thinking.BetweenTools, LlmPostProcessor.ThinkingFor("claude-sonnet-5-5"));
+        Assert.Equal(LlmPostProcessor.Thinking.EffortOnly, LlmPostProcessor.ThinkingFor("claude-opus-5-5"));
+        Assert.Equal(LlmPostProcessor.Thinking.Default, LlmPostProcessor.ThinkingFor("claude-haiku-4-5"));
+    }
+
+    [Fact]
+    public async Task A_reply_to_a_dictated_prompt_is_rejected_and_the_words_kept()
+    {
+        const string prompt = "give me a list of the um the best ways to revise for an exam in two weeks";
+        var (p, _, _) = Create((_, _, _) => Task.FromResult(Ok("I'm sorry, but I can't help with that here. My role is limited to cleaning up dictated text.")), model: "a", fallbacks: ["b"]);
+        var result = await p.ProcessAsync(prompt, Request, CancellationToken.None);
+
+        Assert.False(result.Applied);
+        Assert.StartsWith("a:invalid-banned-prefix", result.FailureReason);
     }
 
     [Fact]
@@ -134,20 +167,10 @@ public class LlmPostProcessorTests
     }
 
     [Fact]
-    public async Task Reasoning_models_are_asked_for_low_effort()
-    {
-        var (p, handler, _) = Create((_, _, _) => Task.FromResult(Ok("Clean text here now.")), model: "openai/gpt-oss-120b");
-        await p.ProcessAsync("some raw text here now", Request, CancellationToken.None);
-        Assert.Contains("\"reasoning_effort\":\"low\"", handler.Calls[0].Body);
-        Assert.Equal("low", LlmPostProcessor.ReasoningEffortFor("openai/gpt-oss-20b"));
-        Assert.Null(LlmPostProcessor.ReasoningEffortFor("qwen/qwen3.8-27b"));
-    }
-
-    [Fact]
-    public async Task Rate_limit_moves_to_the_next_free_model()
+    public async Task Rate_limit_and_overload_move_to_the_next_model()
     {
         var (p, handler, _) = Create(
-            (_, n, _) => Task.FromResult(n < 3 ? new HttpResponseMessage((HttpStatusCode)429) { Content = new StringContent("{\"error\":{\"message\":\"Rate limit reached\"}}") } : Ok("Clean text here now.")),
+            (_, n, _) => Task.FromResult(n switch { 1 => Error((HttpStatusCode)429, "rate_limit_error"), 2 => Error((HttpStatusCode)529, "overloaded_error"), _ => Ok("Clean text here now.") }),
             model: "a",
             fallbacks: ["b", "c"]);
         var result = await p.ProcessAsync("some raw text here now", Request, CancellationToken.None);
@@ -160,7 +183,7 @@ public class LlmPostProcessorTests
     [Fact]
     public async Task Unauthorized_stops_the_chain_and_returns_raw()
     {
-        var (p, handler, _) = Create((_, _, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized) { Content = new StringContent("bad key") }), model: "a", fallbacks: ["b"]);
+        var (p, handler, _) = Create((_, _, _) => Task.FromResult(Error(HttpStatusCode.Unauthorized, "authentication_error")), model: "a", fallbacks: ["b"]);
         var result = await p.ProcessAsync("raw period", Request, CancellationToken.None);
 
         Assert.False(result.Applied);
@@ -173,8 +196,8 @@ public class LlmPostProcessorTests
     [Fact]
     public async Task A_model_the_key_may_not_use_moves_to_the_next_and_is_reported()
     {
-        // Groq answers 403 for a model blocked for this key or project; the key itself is fine.
-        var (p, handler, _) = Create((_, n, _) => Task.FromResult(n == 1 ? Error(HttpStatusCode.Forbidden, "{\"error\":{\"message\":\"model blocked\"}}") : Ok("Clean text here now.", finish: "stop")), model: "a", fallbacks: ["b"]);
+        // A 403 for a model the key's workspace may not use; the key itself is fine.
+        var (p, handler, _) = Create((_, n, _) => Task.FromResult(n == 1 ? Error(HttpStatusCode.Forbidden, "permission_error", "model blocked") : Ok("Clean text here now.")), model: "a", fallbacks: ["b"]);
         var result = await p.ProcessAsync("some raw text here now", Request, CancellationToken.None);
 
         Assert.True(result.Applied);
@@ -184,24 +207,24 @@ public class LlmPostProcessorTests
     }
 
     [Fact]
-    public async Task A_retired_model_is_a_configuration_problem_but_a_rate_limit_is_not()
+    public async Task An_unknown_model_is_a_configuration_problem_but_overload_is_not()
     {
-        var (retired, _, _) = Create((_, n, _) => Task.FromResult(n == 1 ? Error(HttpStatusCode.BadRequest, "{\"error\":{\"code\":\"model_decommissioned\",\"message\":\"The model a has been decommissioned\"}}") : Ok("Clean text here now.")), model: "a", fallbacks: ["b"]);
-        Assert.Contains("a is not available", (await retired.ProcessAsync("some raw text here now", Request, CancellationToken.None)).ConfigurationProblem);
+        var (unknown, _, _) = Create((_, n, _) => Task.FromResult(n == 1 ? Error(HttpStatusCode.NotFound, "not_found_error", "model: a") : Ok("Clean text here now.")), model: "a", fallbacks: ["b"]);
+        Assert.Contains("a is not available", (await unknown.ProcessAsync("some raw text here now", Request, CancellationToken.None)).ConfigurationProblem);
 
-        var (limited, _, _) = Create((_, n, _) => Task.FromResult(n == 1 ? Error((HttpStatusCode)429, "{\"error\":{\"message\":\"Rate limit reached\"}}") : Ok("Clean text here now.")), model: "a", fallbacks: ["b"]);
-        Assert.Null((await limited.ProcessAsync("some raw text here now", Request, CancellationToken.None)).ConfigurationProblem);
+        var (overloaded, _, _) = Create((_, n, _) => Task.FromResult(n == 1 ? Error((HttpStatusCode)529, "overloaded_error", "Overloaded") : Ok("Clean text here now.")), model: "a", fallbacks: ["b"]);
+        Assert.Null((await overloaded.ProcessAsync("some raw text here now", Request, CancellationToken.None)).ConfigurationProblem);
     }
 
     [Fact]
     public async Task An_answer_cut_off_at_the_token_limit_is_not_used_and_the_next_model_is_tried()
     {
-        // Half the text passes the length check, so only finish_reason shows it is incomplete.
+        // Half the text passes the length check, so only the stop reason shows it is incomplete.
         const string raw = "please send the report to the team and do not publish it without approval";
         var (p, handler, _) = Create(
             (_, n, _) => Task.FromResult(n == 1
-                ? Ok("Please send the report to the team and", completion: 200, finish: "length")
-                : Ok("Please send the report to the team and do not publish it without approval.", finish: "stop")),
+                ? Ok("Please send the report to the team and", completion: 200, finish: "max_tokens")
+                : Ok("Please send the report to the team and do not publish it without approval.")),
             model: "a",
             fallbacks: ["b"]);
         var result = await p.ProcessAsync(raw, Request, CancellationToken.None);
@@ -215,19 +238,19 @@ public class LlmPostProcessorTests
     [Fact]
     public async Task When_every_model_is_cut_off_the_raw_text_is_used_and_the_trail_kept()
     {
-        var (p, _, _) = Create((_, _, _) => Task.FromResult(Ok("Some raw text", finish: "length")), model: "a", fallbacks: ["b"]);
+        var (p, _, _) = Create((_, _, _) => Task.FromResult(Ok("Some raw text", finish: "max_tokens")), model: "a", fallbacks: ["b"]);
         var result = await p.ProcessAsync("some raw text here now", Request, CancellationToken.None);
 
         Assert.False(result.Applied);
         Assert.Equal("Some raw text here now", result.Text);
-        Assert.Equal("a:incomplete-length; b:incomplete-length", result.FailureReason);
+        Assert.Equal("a:incomplete-max_tokens; b:incomplete-max_tokens", result.FailureReason);
         Assert.Null(result.ConfigurationProblem);
     }
 
     [Fact]
-    public async Task A_filtered_answer_is_not_used_either()
+    public async Task A_refusal_is_not_used_either()
     {
-        var (p, _, _) = Create((_, n, _) => Task.FromResult(n == 1 ? Ok("Some raw text here now.", finish: "content_filter") : Ok("Some raw text here now.", finish: "stop")), model: "a", fallbacks: ["b"]);
+        var (p, _, _) = Create((_, n, _) => Task.FromResult(n == 1 ? Ok(string.Empty, finish: "refusal") : Ok("Some raw text here now.")), model: "a", fallbacks: ["b"]);
         var result = await p.ProcessAsync("some raw text here now", Request, CancellationToken.None);
 
         Assert.Equal("b", result.Model);
@@ -256,7 +279,7 @@ public class LlmPostProcessorTests
     }
 
     [Fact]
-    public async Task Missing_groq_key_short_circuits()
+    public async Task Missing_anthropic_key_short_circuits()
     {
         var (p, handler, _) = Create((_, _, _) => Task.FromResult(Ok("x")), apiKey: null);
         var result = await p.ProcessAsync("text", Request, CancellationToken.None);
@@ -269,9 +292,9 @@ public class LlmPostProcessorTests
     [Fact]
     public async Task Custom_base_url_is_honoured()
     {
-        var (p, handler, _) = Create((_, _, _) => Task.FromResult(Ok("Clean text here now.")), baseUrl: "https://example.test/v1");
+        var (p, handler, _) = Create((_, _, _) => Task.FromResult(Ok("Clean text here now.")), baseUrl: "https://example.test/proxy");
         await p.ProcessAsync("some raw text here now", Request, CancellationToken.None);
-        Assert.Equal("https://example.test/v1/chat/completions", handler.Calls[0].Url!.ToString());
+        Assert.Equal("https://example.test/proxy/v1/messages", handler.Calls[0].Url!.ToString());
     }
 
     [Fact]

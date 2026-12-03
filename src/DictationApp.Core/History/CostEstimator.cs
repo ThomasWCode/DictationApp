@@ -2,8 +2,8 @@ namespace DictationApp.Core.History;
 
 /// <summary>
 /// Best-effort USD estimate shown in History. AssemblyAI bills streaming for the time the session is open (not the
-/// audio length), so callers pass the session duration from the Termination summary when there is one. Cleanup runs
-/// on Groq's free tier; the token table only matters for a paid OpenAI-compatible endpoint (USD per million tokens).
+/// audio length), so callers pass the session duration from the Termination summary when there is one. Cleanup is
+/// billed per token at Anthropic's list prices (prompts under 100K tokens; USD per million tokens).
 /// Unknown LLM models estimate as zero; an unknown speech model at the Universal-3.5 Pro rate.
 /// </summary>
 public static class CostEstimator
@@ -14,13 +14,13 @@ public static class CostEstimator
         ["universal-streaming"] = 0.15m,
     };
 
-    // (input, output) USD per 1M tokens. Cleanup runs on Groq's free tier, so every Groq model costs nothing;
-    // the table exists for anyone pointing LlmBaseUrl at a paid OpenAI-compatible endpoint.
+    // (input, output) USD per 1M tokens.
     private static readonly Dictionary<string, (decimal In, decimal Out)> LlmPerMillion = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["qwen/qwen3.8-27b"] = (0m, 0m),
-        ["openai/gpt-oss-120b"] = (0m, 0m),
-        ["openai/gpt-oss-20b"] = (0m, 0m),
+        ["claude-haiku-5-5"] = (0.10m, 0.50m),
+        ["claude-sonnet-5-5"] = (2m, 10m),
+        ["claude-opus-5-5"] = (4m, 20m),
+        ["claude-haiku-4-5"] = (1m, 5m),
     };
 
     public static decimal SttCost(string speechModel, TimeSpan audioDuration)

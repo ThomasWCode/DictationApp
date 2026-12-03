@@ -6,11 +6,11 @@ namespace DictationApp.Core.Settings;
 public sealed class SettingsApiKeyProvider(ISettingsStore settings, ISecretStore secrets) : IApiKeyProvider
 {
     public const string EnvironmentVariable = "ASSEMBLYAI_API_KEY";
-    public const string LlmEnvironmentVariable = "GROQ_API_KEY";
+    public const string LlmEnvironmentVariable = "ANTHROPIC_API_KEY";
 
     public string? GetApiKey() => Resolve(settings.Current.ApiKeyProtected, EnvironmentVariable);
 
-    public string? GetLlmApiKey() => Resolve(settings.Current.GroqApiKeyProtected, LlmEnvironmentVariable);
+    public string? GetLlmApiKey() => Resolve(settings.Current.AnthropicApiKeyProtected, LlmEnvironmentVariable);
 
     private string? Resolve(string? protectedValue, string environmentVariable)
     {

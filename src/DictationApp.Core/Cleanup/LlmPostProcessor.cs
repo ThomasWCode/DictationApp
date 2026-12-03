@@ -1,9 +1,10 @@
 using System.Diagnostics;
 using System.Net;
-using System.Net.Http.Headers;
-using System.Net.Http.Json;
 using System.Text.Json;
-using System.Text.Json.Serialization;
+using Anthropic;
+using Anthropic.Core;
+using Anthropic.Exceptions;
+using Anthropic.Models.Messages;
 using DictationApp.Core.Abstractions;
 using DictationApp.Core.Settings;
 using DictationApp.Core.Transcription;
@@ -12,24 +13,24 @@ using Microsoft.Extensions.Logging;
 namespace DictationApp.Core.Cleanup;
 
 /// <summary>
-/// OpenAI-compatible chat call (Groq by default) with a per-model fallback chain. Budget: 4 s per attempt,
-/// 8 s total. Rate limits (429), a model the key may not use (403), unknown models and other failures move to the
-/// next model; only a rejected key (401) ends the chain. An answer the model did not finish (finish_reason other than
-/// "stop", for example "length" when it ran out of tokens) is never used: the next model is tried. Any total failure
-/// returns the normalised raw transcript so the user always gets their words. Reasoning models (gpt-oss) are asked for
-/// low reasoning effort, otherwise they spend the whole completion budget thinking.
+/// Anthropic Messages call (Claude Haiku 5.5 by default) through the official SDK, with a per-model fallback chain.
+/// Budget: 4 s per attempt, 8 s total. Rate limits (429), overload (529), a model the key may not use (403), unknown
+/// models and other failures move to the next model; only a rejected key (401) ends the chain. An answer the model did
+/// not finish (stop reason other than "end_turn", for example "max_tokens" or "refusal") is never used: the next model is
+/// tried. Any total failure returns the normalised raw transcript so the user always gets their words. Thinking is turned
+/// off and effort set low, otherwise the model spends the budget thinking about a transcript it only tidies.
+/// <para>
+/// The transcript goes in <c>&lt;transcript&gt;</c> tags, never as a bare request: a dictated prompt for another AI
+/// ("give me a list of...") sent bare reads as a request to this model, which then answered or refused it ("Sorry, I
+/// can't help with that") and the reply was inserted in place of the user's words.
+/// </para>
 /// </summary>
 public sealed class LlmPostProcessor : ITextPostProcessor
 {
     public const string HttpClientName = "llm";
-    public static readonly Uri DefaultBaseAddress = new(AppSettings.DefaultLlmBaseUrl);
     public static readonly TimeSpan PerAttemptTimeout = TimeSpan.FromSeconds(4);
     public static readonly TimeSpan TotalTimeout = TimeSpan.FromSeconds(8);
-
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
-    {
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-    };
+    private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(15);
 
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly IApiKeyProvider _keys;
@@ -51,6 +52,23 @@ public sealed class LlmPostProcessor : ITextPostProcessor
         _time = time ?? TimeProvider.System;
     }
 
+    /// <summary>How each model is asked not to think (see <see cref="ThinkingFor"/>).</summary>
+    public enum Thinking
+    {
+        Disabled,
+        BetweenTools,
+        EffortOnly,
+        Default,
+    }
+
+    private static readonly string[] LegacyModels =
+    [
+        "claude-3", "claude-haiku-4", "claude-sonnet-4-5", "claude-sonnet-4-0", "claude-opus-4-0", "claude-opus-4-1", "claude-sonnet-4-2", "claude-opus-4-2",
+    ];
+
+    /// <summary>The transcript as the model receives it: data between tags, with no request of ours around it to answer.</summary>
+    public static string UserMessage(string transcript) => $"<transcript>\n{transcript}\n</transcript>";
+
     /// <summary>Clamped completion budget: roughly 2× the input plus headroom.</summary>
     public static int MaxTokensFor(string input)
     {
@@ -58,9 +76,28 @@ public sealed class LlmPostProcessor : ITextPostProcessor
         return Math.Clamp(2 * approxTokens + 100, 200, 4000);
     }
 
-    /// <summary>Groq's gpt-oss models accept reasoning_effort; "low" keeps latency and tokens down.</summary>
-    public static string? ReasoningEffortFor(string model) =>
-        model.Contains("gpt-oss", StringComparison.OrdinalIgnoreCase) ? "low" : null;
+    /// <summary>
+    /// Haiku 5.5 and most current models accept thinking "disabled" with effort low; Sonnet 5.5 rejects "disabled" and
+    /// takes "between_tools" instead; Opus 5.5 and the Fable models cannot turn thinking off, so only effort is lowered;
+    /// older models (Haiku 4.5, Sonnet 4.5, Claude 3) think only when asked and reject effort, so neither is sent.
+    /// </summary>
+    public static Thinking ThinkingFor(string model)
+    {
+        var m = model.ToLowerInvariant();
+        if (LegacyModels.Any(l => m.StartsWith(l, StringComparison.Ordinal)))
+        {
+            return Thinking.Default;
+        }
+
+        if (m.Contains("sonnet-5-5", StringComparison.Ordinal))
+        {
+            return Thinking.BetweenTools;
+        }
+
+        return m.Contains("opus-5-5", StringComparison.Ordinal) || m.Contains("fable", StringComparison.Ordinal) || m.Contains("mythos", StringComparison.Ordinal)
+            ? Thinking.EffortOnly
+            : Thinking.Disabled;
+    }
 
     public IReadOnlyList<string> ModelChain(string? overrideModel)
     {
@@ -80,17 +117,12 @@ public sealed class LlmPostProcessor : ITextPostProcessor
         return chain.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
-    public Uri BaseAddress
+    public string BaseUrl
     {
         get
         {
-            var url = _settings.Current.LlmBaseUrl;
-            if (!string.IsNullOrWhiteSpace(url) && Uri.TryCreate(url.EndsWith('/') ? url : url + "/", UriKind.Absolute, out var uri))
-            {
-                return uri;
-            }
-
-            return DefaultBaseAddress;
+            var url = _settings.Current.LlmBaseUrl?.Trim().TrimEnd('/');
+            return !string.IsNullOrEmpty(url) && Uri.TryCreate(url, UriKind.Absolute, out _) ? url : AppSettings.DefaultLlmBaseUrl;
         }
     }
 
@@ -118,23 +150,13 @@ public sealed class LlmPostProcessor : ITextPostProcessor
             !rawTranscript.Contains(TranscriptAssembler.PauseMarker, StringComparison.OrdinalIgnoreCase) ? marked : rawTranscript;
         var pauseMarkers = !ReferenceEquals(input, rawTranscript);
         var systemPrompt = PromptBuilder.BuildSystemPrompt(new PromptContext(request.Level, request.Tone, request.Keyterms, request.AppName, request.Url, request.AppHint, pauseMarkers));
-        var body = new ChatRequest
-        {
-            Messages =
-            [
-                new ChatMessage("system", systemPrompt),
-                new ChatMessage("user", input),
-            ],
-            MaxTokens = MaxTokensFor(input),
-            Temperature = 0.1,
-        };
 
         using var total = CancellationTokenSource.CreateLinkedTokenSource(ct);
         using var totalTimer = CancelAfter(total, TotalTimeout);
         var attempts = new List<string>(); // one reason per failed attempt: the trail kept when every model fails
         string? configurationProblem = null;
         var sw = Stopwatch.StartNew();
-        var baseAddress = BaseAddress;
+        var client = CreateClient(key, PerAttemptTimeout);
 
         foreach (var model in models)
         {
@@ -147,61 +169,66 @@ public sealed class LlmPostProcessor : ITextPostProcessor
             using var attemptTimer = CancelAfter(attempt, PerAttemptTimeout);
             try
             {
-                var client = _httpClientFactory.CreateClient(HttpClientName);
-                client.BaseAddress = baseAddress;
-                using var req = new HttpRequestMessage(HttpMethod.Post, "chat/completions");
-                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
-                req.Content = JsonContent.Create(body with { Model = model, ReasoningEffort = ReasoningEffortFor(model) }, options: Json);
-                using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, attempt.Token).ConfigureAwait(false);
-                if (!resp.IsSuccessStatusCode)
+                var message = await client.Messages.Create(Params(model, systemPrompt, input), attempt.Token).ConfigureAwait(false);
+                var content = string.Concat(message.Content.Select(b => b.Value).OfType<TextBlock>().Select(t => t.Text));
+                var stop = StopReasonOf(message);
+                if (stop is not null && !string.Equals(stop, "end_turn", StringComparison.Ordinal))
                 {
-                    var err = await resp.Content.ReadAsStringAsync(attempt.Token).ConfigureAwait(false);
-                    attempts.Add($"{model}:http-{(int)resp.StatusCode}");
-                    _logger.LogWarning("LLM {Model} returned {Status}: {Body}", model, (int)resp.StatusCode, Truncate(err, 300));
-                    configurationProblem ??= ConfigurationProblemFor(model, resp.StatusCode, err);
-                    if (resp.StatusCode is HttpStatusCode.Unauthorized)
-                    {
-                        break; // the key itself is rejected: every other model would refuse it too
-                    }
-
-                    continue; // 403 model not allowed for this key, 429 rate limit, 404 unknown model, 5xx: next model
-                }
-
-                var chat = await resp.Content.ReadFromJsonAsync<ChatResponse>(Json, attempt.Token).ConfigureAwait(false);
-                var choice = chat?.Choices?.FirstOrDefault();
-                var content = choice?.Message?.Content;
-                var finish = choice?.FinishReason;
-                if (!string.IsNullOrEmpty(finish) && !string.Equals(finish, "stop", StringComparison.OrdinalIgnoreCase))
-                {
-                    // Cut off (usually "length": the reasoning and the answer ran out of tokens) or filtered: the text may
-                    // be missing its end, which the length check cannot tell, so it is never inserted. Size only in the log.
-                    attempts.Add($"{model}:incomplete-{finish}");
-                    _logger.LogWarning("LLM output from {Model} not finished ({Finish}, {Completion} completion tokens, {Chars} chars); trying the next model", model, finish, chat?.Usage?.CompletionTokens, content?.Length ?? 0);
+                    // Cut off ("max_tokens"), refused ("refusal") or otherwise unfinished: the text may be missing its end or
+                    // not be the user's words, which the length check cannot tell, so it is never inserted. Size only in the log.
+                    attempts.Add($"{model}:incomplete-{stop}");
+                    _logger.LogWarning("LLM output from {Model} not finished ({Stop}, {Output} output tokens, {Chars} chars); trying the next model", model, stop, message.Usage.OutputTokens, content.Length);
                     continue;
                 }
 
                 // Markers removed first, so the checks see exactly the text that would be inserted.
-                var validation = OutputValidator.Validate(rawTranscript, content is not null && pauseMarkers ? TranscriptAssembler.RemovePauseMarkers(content) : content);
+                var validation = OutputValidator.Validate(rawTranscript, pauseMarkers ? TranscriptAssembler.RemovePauseMarkers(content) : content);
                 if (!validation.IsValid)
                 {
                     attempts.Add($"{model}:invalid-{validation.Reason}");
                     // Reason and size only: no dictated text in the log files.
-                    _logger.LogWarning("LLM output from {Model} rejected ({Reason}, {Chars} chars)", model, validation.Reason, content?.Length ?? 0);
+                    _logger.LogWarning("LLM output from {Model} rejected ({Reason}, {Chars} chars)", model, validation.Reason, content.Length);
                     continue;
                 }
 
-                _logger.LogInformation("LLM cleanup via {Model} in {Elapsed} ms (level={Level}, tone={Tone}, pauses={Pauses}, finish={Finish}, tokens={Prompt}+{Completion})", model, sw.ElapsedMilliseconds, request.Level, request.Tone, pauseMarkers, finish ?? "none", chat?.Usage?.PromptTokens, chat?.Usage?.CompletionTokens);
-                return new PostProcessResult(validation.Text, true, model, null, chat?.Usage?.PromptTokens, chat?.Usage?.CompletionTokens, configurationProblem);
+                _logger.LogInformation("LLM cleanup via {Model} in {Elapsed} ms (level={Level}, tone={Tone}, pauses={Pauses}, stop={Stop}, tokens={Prompt}+{Completion})", model, sw.ElapsedMilliseconds, request.Level, request.Tone, pauseMarkers, stop ?? "none", message.Usage.InputTokens, message.Usage.OutputTokens);
+                return new PostProcessResult(validation.Text, true, model, null, (int)message.Usage.InputTokens, (int)message.Usage.OutputTokens, configurationProblem);
             }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            catch (AnthropicApiException ex)
             {
+                var status = ex.StatusCode;
+                attempts.Add($"{model}:http-{(int)status}");
+                _logger.LogWarning("LLM {Model} returned {Status}: {Body}", model, (int)status, Truncate(ex.ResponseBody, 300));
+                configurationProblem ??= ConfigurationProblemFor(model, status, ex.ResponseBody);
+                if (status is HttpStatusCode.Unauthorized)
+                {
+                    break; // the key itself is rejected: every other model would refuse it too
+                }
+
+                // 403 model not allowed for this key, 429 rate limit, 404 unknown model, 5xx and 529 overload: next model
+            }
+            catch (Exception ex) when (ex is OperationCanceledException || (ex is AnthropicIOException && attempt.IsCancellationRequested))
+            {
+                if (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+
                 attempts.Add(total.IsCancellationRequested ? "total-timeout" : $"{model}:timeout");
                 _logger.LogWarning("LLM {Model} timed out after {Elapsed} ms", model, sw.ElapsedMilliseconds);
             }
-            catch (Exception ex) when (ex is HttpRequestException or JsonException or IOException)
+            catch (Exception ex) when (ex is AnthropicIOException or HttpRequestException or JsonException or IOException or AnthropicInvalidDataException)
             {
-                attempts.Add($"{model}:{ex.GetType().Name}");
+                var name = ex is AnthropicIOException { InnerException: { } inner } ? inner.GetType().Name : ex.GetType().Name;
+                attempts.Add($"{model}:{name}");
                 _logger.LogWarning(ex, "LLM {Model} failed", model);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Anything else the SDK throws: the user still gets their words (on Android a class missing after
+                // shrinking surfaced this way).
+                attempts.Add($"{model}:{ex.GetType().Name}");
+                _logger.LogWarning(ex, "LLM {Model} failed unexpectedly", model);
             }
         }
 
@@ -209,19 +236,97 @@ public sealed class LlmPostProcessor : ITextPostProcessor
     }
 
     /// <summary>
+    /// A tiny request to <paramref name="model"/> with <paramref name="key"/> at <paramref name="endpoint"/> (as typed in
+    /// Settings, saved or not; the saved one when null), for Settings' "Test keys": "OK", or what went wrong in a few
+    /// words. Proves the key and each model of the chain together, so a fallback that would fail is found now rather than
+    /// mid-dictation.
+    /// </summary>
+    public async Task<(int? Status, string Text)> ProbeAsync(string key, string model, CancellationToken ct, string? endpoint = null)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(ProbeTimeout);
+        try
+        {
+            var p = new MessageCreateParams
+            {
+                Model = model,
+                MaxTokens = 16,
+                Messages = [new UserMessageParam { Content = "Reply OK" }],
+                Thinking = ThinkingConfigFor(model),
+                OutputConfig = OutputConfigFor(model),
+            };
+            await CreateClient(key, ProbeTimeout, endpoint).Messages.Create(p, timeout.Token).ConfigureAwait(false);
+            return (200, "OK");
+        }
+        catch (AnthropicApiException ex)
+        {
+            return ((int)ex.StatusCode, (int)ex.StatusCode switch
+            {
+                401 => "key rejected",
+                403 => "this key may not use the model (check the key's workspace in the Claude Console, or pick another)",
+                404 => "model not found or retired; pick another",
+                429 => "rate limited; try again later",
+                529 => "Anthropic is overloaded; try again later",
+                _ => $"HTTP {(int)ex.StatusCode} {Truncate(ex.ResponseBody, 100)}",
+            });
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return (null, "timed out");
+        }
+        catch (Exception ex) when (ex is AnthropicIOException or HttpRequestException or AnthropicInvalidDataException)
+        {
+            return (null, ex.Message);
+        }
+    }
+
+    /// <summary>
     /// A failure that will repeat on every dictation until the settings change: the key is rejected (401), the key may
     /// not use this model (403), or the model does not exist or was retired (404, or 400 naming the model). Worth telling
-    /// the user once even when a fallback model covered for it. Null for passing trouble (rate limits, timeouts, 5xx).
+    /// the user once even when a fallback model covered for it. Null for passing trouble (rate limits, overload, timeouts, 5xx).
     /// </summary>
     public static string? ConfigurationProblemFor(string model, HttpStatusCode status, string? body) => (int)status switch
     {
-        401 => "The Groq key was rejected. Check it in Settings › API.",
-        403 => $"The Groq key may not use {model}. Allow the model in the Groq console or pick another in Settings › API.",
+        401 => "The Anthropic key was rejected. Check it in Settings › API.",
+        403 => $"The Anthropic key may not use {model}. Check the key's workspace in the Claude Console or pick another model in Settings › API.",
         404 => $"{model} is not available (unknown or retired). Pick another model in Settings › API.",
         400 when body is not null && body.Contains("model", StringComparison.OrdinalIgnoreCase) && (body.Contains("decommission", StringComparison.OrdinalIgnoreCase) || body.Contains("not_found", StringComparison.OrdinalIgnoreCase) || body.Contains("does not exist", StringComparison.OrdinalIgnoreCase)) =>
             $"{model} is not available (unknown or retired). Pick another model in Settings › API.",
         _ => null,
     };
+
+    /// <summary>The SDK client on the app's named HttpClient, its own retries off: the model chain decides what happens next.</summary>
+    private AnthropicClient CreateClient(string key, TimeSpan timeout, string? endpoint = null) => new(new ClientOptions
+    {
+        ApiKey = key,
+        BaseUrl = string.IsNullOrWhiteSpace(endpoint) ? BaseUrl : endpoint.Trim().TrimEnd('/'),
+        HttpClient = _httpClientFactory.CreateClient(HttpClientName),
+        MaxRetries = 0,
+        Timeout = timeout,
+    });
+
+    private static MessageCreateParams Params(string model, string systemPrompt, string transcript) => new()
+    {
+        Model = model,
+        MaxTokens = MaxTokensFor(transcript),
+        System = systemPrompt,
+        Messages = [new UserMessageParam { Content = UserMessage(transcript) }],
+        Thinking = ThinkingConfigFor(model),
+        OutputConfig = OutputConfigFor(model),
+    };
+
+    private static ThinkingConfigParam? ThinkingConfigFor(string model) => ThinkingFor(model) switch
+    {
+        Thinking.Disabled => new ThinkingConfigDisabled(),
+        Thinking.BetweenTools => new ThinkingConfigBetweenTools(),
+        _ => null,
+    };
+
+    private static OutputConfig? OutputConfigFor(string model) =>
+        ThinkingFor(model) == Thinking.Default ? null : new OutputConfig { Effort = Effort.Low };
+
+    private static string? StopReasonOf(Message message) =>
+        message.RawData.TryGetValue("stop_reason", out var raw) && raw.ValueKind == JsonValueKind.String ? raw.GetString() : null;
 
     private static string Truncate(string? s, int max) => s is null ? string.Empty : s.Length <= max ? s : s[..max] + "…";
 
@@ -242,59 +347,4 @@ public sealed class LlmPostProcessor : ITextPostProcessor
             cts,
             after,
             Timeout.InfiniteTimeSpan);
-
-    private sealed record ChatMessage(
-        [property: JsonPropertyName("role")] string Role,
-        [property: JsonPropertyName("content")] string Content);
-
-    private sealed record ChatRequest
-    {
-        [JsonPropertyName("model")]
-        public string? Model { get; init; }
-
-        [JsonPropertyName("messages")]
-        public List<ChatMessage> Messages { get; init; } = [];
-
-        [JsonPropertyName("max_tokens")]
-        public int MaxTokens { get; init; }
-
-        [JsonPropertyName("temperature")]
-        public double Temperature { get; init; }
-
-        [JsonPropertyName("reasoning_effort")]
-        public string? ReasoningEffort { get; init; }
-    }
-
-    private sealed class ChatResponse
-    {
-        [JsonPropertyName("choices")]
-        public List<Choice>? Choices { get; set; }
-
-        [JsonPropertyName("usage")]
-        public Usage? Usage { get; set; }
-    }
-
-    private sealed class Choice
-    {
-        [JsonPropertyName("message")]
-        public ResponseMessage? Message { get; set; }
-
-        [JsonPropertyName("finish_reason")]
-        public string? FinishReason { get; set; }
-    }
-
-    private sealed class ResponseMessage
-    {
-        [JsonPropertyName("content")]
-        public string? Content { get; set; }
-    }
-
-    private sealed class Usage
-    {
-        [JsonPropertyName("prompt_tokens")]
-        public int? PromptTokens { get; set; }
-
-        [JsonPropertyName("completion_tokens")]
-        public int? CompletionTokens { get; set; }
-    }
 }

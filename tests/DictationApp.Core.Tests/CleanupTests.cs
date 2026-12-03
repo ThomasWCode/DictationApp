@@ -166,6 +166,18 @@ public class PromptBuilderTests
         Assert.Contains("(none)", PromptBuilder.BuildSystemPrompt(Ctx()));
     }
 
+    /// <summary>
+    /// The golden copy of the prompt, word for word, shared with the Android app's test: a change to the wording shows up
+    /// here and must be made in both apps.
+    /// </summary>
+    [Fact]
+    public void Prompt_matches_the_golden_copy()
+    {
+        var actual = PromptBuilder.BuildSystemPrompt(new PromptContext(CleanupLevel.Medium, Tone.Formal, ["Kubernetes", "isoniazid"], "Gmail", "https://mail.google.com/", "This is an email.", PauseMarkers: true));
+        var golden = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Golden", "system-prompt.txt"));
+        Assert.Equal(golden.Replace("\r\n", "\n", StringComparison.Ordinal), actual.Replace("\r\n", "\n", StringComparison.Ordinal));
+    }
+
     [Theory]
     [InlineData(CleanupLevel.None)]
     [InlineData(CleanupLevel.Light)]
@@ -248,6 +260,69 @@ public class OutputValidatorTests
     [Fact]
     public void Short_inputs_skip_ratio_checks()
     {
-        Assert.True(OutputValidator.Validate("hi", "Hello there, how are you doing today?").IsValid);
+        Assert.True(OutputValidator.Validate("hi there um", "Hi there, there.").IsValid);
+    }
+
+    [Fact]
+    public void An_answer_to_a_short_input_is_still_caught_by_its_words()
+    {
+        Assert.False(OutputValidator.Validate("hi", "Hello there, how are you doing today?").IsValid);
+    }
+
+    // The shapes that reached History before 0.5.0, with made-up words: a refusal with a curly apostrophe, a refusal
+    // starting "I cannot", and an answer in the model's own words.
+    [Theory]
+    [InlineData("I’m sorry, but I can’t help with that here.")]
+    [InlineData("I cannot generate specific questions without more context about the topic.")]
+    [InlineData("Sorry, I can't help with that.")]
+    [InlineData("Unfortunately that is outside what I can do.")]
+    [InlineData("Start with past papers, then make flashcards for every formula and review them daily.")]
+    public void Refusals_and_answers_to_a_dictated_prompt_are_rejected(string output)
+    {
+        const string prompt = "give me a list of the um the best ways to revise for an exam in two weeks";
+        Assert.False(OutputValidator.Validate(prompt, output).IsValid);
+        Assert.True(OutputValidator.Validate(prompt, "Give me a list of the best ways to revise for an exam in two weeks.").IsValid);
+    }
+
+    [Fact]
+    public void An_opening_the_speaker_said_is_kept()
+    {
+        Assert.True(OutputValidator.Validate("sorry I'm late the train was delayed again", "Sorry I'm late, the train was delayed again.").IsValid);
+        Assert.True(OutputValidator.Validate("here is the plan for the trip on monday", "Here is the plan for the trip on Monday.").IsValid);
+        // A banned opening is only the speaker's as a whole word: "measure" does not excuse "Sure".
+        Assert.False(OutputValidator.Validate("measure the room twice before we buy it", "Sure! Measure the room twice before we buy it.").IsValid);
+        // Past the fillers they started with.
+        Assert.True(OutputValidator.Validate("um sorry I'm running late again today", "Sorry, I'm running late again today.").IsValid);
+    }
+
+    [Fact]
+    public void A_banned_word_later_in_the_dictation_does_not_excuse_it_as_the_opening()
+    {
+        Assert.False(OutputValidator.Validate("make sure the report is ready by Friday", "Sure, here is the cleaned text: make sure the report is ready by Friday.").IsValid);
+    }
+
+    [Fact]
+    public void Chinese_and_japanese_are_compared_character_by_character()
+    {
+        // No spaces between words: punctuation added by the cleanup must not make the whole passage a different word.
+        Assert.True(OutputValidator.Validate("我明天不能参加会议因为我生病了", "我明天不能参加会议，因为我生病了。").IsValid);
+        Assert.True(OutputValidator.Validate("明日の会議には参加できませんすみません", "明日の会議には参加できません。すみません。").IsValid);
+        Assert.False(OutputValidator.Validate("我明天不能参加会议因为我生病了", "好的，这是一份复习计划和学习建议。").IsValid);
+    }
+
+    [Theory]
+    [InlineData("I can't attend the meeting tomorrow", "I cannot attend the meeting tomorrow.")]
+    [InlineData("I'm unable to come on monday", "I am unable to come on Monday.")]
+    [InlineData("we won't ship it on friday", "We will not ship it on Friday.")]
+    public void Formal_tone_writing_out_a_contraction_is_not_a_refusal(string raw, string output)
+    {
+        Assert.True(OutputValidator.Validate(raw, output).IsValid);
+    }
+
+    [Fact]
+    public void Word_overlap_compares_words_not_spellings_of_apostrophes()
+    {
+        Assert.Equal(1.0, OutputValidator.WordOverlap("we don't ship on tuesday", "We don’t ship on Tuesday."));
+        Assert.Null(OutputValidator.WordOverlap("anything at all", "Ok then."));
     }
 }

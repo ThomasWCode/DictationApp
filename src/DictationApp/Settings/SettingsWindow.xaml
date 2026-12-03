@@ -72,10 +72,10 @@
             <TextBlock Style="{StaticResource Hint}" Text="Used only for streaming speech-to-text. Stored encrypted with Windows DPAPI for your user account. Leave empty to keep the stored key or to use the ASSEMBLYAI_API_KEY environment variable." />
             <PasswordBox x:Name="ApiKeyBox" PasswordChanged="ApiKeyBox_OnPasswordChanged" />
             <TextBlock Margin="0,4,0,0" Foreground="{StaticResource MutedTextBrush}" Visibility="{Binding HasStoredKey, Converter={StaticResource BoolToVisibility}}" Text="An AssemblyAI key is stored." />
-            <TextBlock Text="Groq API key (cleanup and tone)" Style="{StaticResource Heading}" Margin="0,16,0,8" />
-            <TextBlock Style="{StaticResource Hint}" Text="Used for cleanup levels and tones. A free Groq account is enough: the default models are all on the free tier. Leave empty to keep the stored key or to use the GROQ_API_KEY environment variable. Without any Groq key the raw transcript is inserted." />
-            <PasswordBox x:Name="GroqKeyBox" PasswordChanged="GroqKeyBox_OnPasswordChanged" />
-            <TextBlock Margin="0,4,0,0" Foreground="{StaticResource MutedTextBrush}" Visibility="{Binding HasGroqKey, Converter={StaticResource BoolToVisibility}}" Text="A Groq key is stored." />
+            <TextBlock Text="Anthropic API key (cleanup and tone)" Style="{StaticResource Heading}" Margin="0,16,0,8" />
+            <TextBlock Style="{StaticResource Hint}" Text="Used for cleanup levels and tones, from the Claude Console (console.anthropic.com). Cleanup with Claude Haiku 5.5 costs about $0.0001 a dictation. Leave empty to keep the stored key or to use the ANTHROPIC_API_KEY environment variable. Without any key the raw transcript is inserted." />
+            <PasswordBox x:Name="AnthropicKeyBox" PasswordChanged="AnthropicKeyBox_OnPasswordChanged" />
+            <TextBlock Margin="0,4,0,0" Foreground="{StaticResource MutedTextBrush}" Visibility="{Binding HasAnthropicKey, Converter={StaticResource BoolToVisibility}}" Text="An Anthropic key is stored." />
             <DockPanel Margin="0,8,0,0">
               <Button DockPanel.Dock="Left" Content="Test keys" Command="{Binding TestKeyCommand}" IsEnabled="{Binding TestingKey, Converter={StaticResource InverseBool}}" />
               <TextBlock Text="{Binding TestKeyStatus}" VerticalAlignment="Center" TextWrapping="Wrap" />
@@ -101,7 +101,7 @@
               <TextBlock Grid.Row="3" Grid.Column="0" Text="Fallback models" VerticalAlignment="Center" />
               <TextBox Grid.Row="3" Grid.Column="1" Text="{Binding LlmFallbackModels, UpdateSourceTrigger=PropertyChanged}" Margin="0,3" />
             </Grid>
-            <TextBlock Style="{StaticResource Hint}" Text="universal-3-5-pro (~$0.45/h) supports the personal dictionary and formatted turns; universal-streaming (~$0.15/h) is cheaper. Cleanup models are tried in order when one is rate-limited (Groq free tier: about 1000 requests per day and 8000 tokens per minute per model). Defaults: openai/gpt-oss-120b, then qwen/qwen3.8-27b, then openai/gpt-oss-20b. Any OpenAI-compatible endpoint works." />
+            <TextBlock Style="{StaticResource Hint}" Text="universal-3-5-pro (~$0.45/h) supports the personal dictionary and formatted turns; universal-streaming (~$0.15/h) is cheaper. Cleanup models are tried in order when one fails, is overloaded or is rate-limited. Default: claude-haiku-5-5 with no fallbacks; any Claude model ID works (for example claude-sonnet-5-5). The endpoint is Anthropic's API unless you point it at a proxy." />
           </StackPanel>
         </ScrollViewer>
       </TabItem>

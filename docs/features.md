@@ -42,10 +42,12 @@ well.
 
 ## Cleanup and tone
 
-The raw transcript is passed once through Groq's OpenAI-compatible chat API (free tier is enough) with a system
-prompt that forbids adding content, answering questions or wrapping in quotes, and describes the spoken
-formatting commands. AssemblyAI is used for transcription only. Without a Groq key the raw transcript is
-inserted.
+The raw transcript is passed once through Anthropic's Messages API (Claude Haiku 5.5, through the official .NET SDK)
+with a system prompt that forbids adding content, answering questions or wrapping in quotes, and describes the
+spoken formatting commands. The transcript goes in `<transcript>` tags, and the prompt says it is often a prompt the
+user is dictating for another AI and never addressed to the model: sent bare, a dictated "give me a list of..." was
+answered or refused ("Sorry, I can't help with that") and the reply was inserted. AssemblyAI is used for
+transcription only. Without an Anthropic key the raw transcript is inserted.
 
 | Cleanup level | What it does |
 |---|---|
@@ -71,18 +73,19 @@ unavailable) handles the unambiguous forms itself: "1." / "1)" / "1:" markers an
 "point one", "item one" (words or digits), provided at least two markers run 1, 2, 3… in order. Trailing
 "and" / "then" before the next item is dropped. "Version 1.2" and "my number one priority" stay as prose.
 
-Safety net: each model gets 4 s and the whole chain 8 s. The default chain is `openai/gpt-oss-120b` →
-`qwen/qwen3.8-27b` → `openai/gpt-oss-20b`, all on Groq's free tier (per model: 30 requests a minute, 1,000 a day,
-8,000 tokens a minute and 200,000 tokens a day; every cleanup sends the whole system prompt, so a heavy day can
-reach a model's daily token cap. A 429 rate limit simply moves to the next model, each with its own caps). The gpt-oss models are asked
-for low reasoning effort so they answer in under a second instead of thinking through their token budget. Output is rejected if the model did not finish it (it ran out of tokens or was filtered), if it is empty, starts
-with "Here is"/"Sure"/similar, or is more than 2.5× / less than 0.4× the input length; the next model is then tried.
+Safety net: each model gets 4 s and the whole chain 8 s. The default model is `claude-haiku-5-5` (about $0.0001 a
+dictation) with no fallbacks; any Claude model can be added to the chain, and a 429 rate limit or a 529 overload
+moves to the next one. Thinking is turned off and effort set low (Sonnet 5.5 takes `between_tools`, Opus 5.5 can only
+lower effort), so a cleanup takes about 0.6 s. Output is rejected if the model did not finish it (it ran out of tokens
+or refused), if it is empty, starts with "Here is"/"Sure"/"Sorry"/"I can't"/similar (unless the speaker said those
+words), is more than 2.5× / less than 0.4× the input length, or shares under half its words with the transcript (an
+answer or a refusal is in the model's own words; real cleanups keep over 80%); the next model is then tried.
 A model the key may not use (403) or an unknown model also moves on; only a rejected key (401) stops the chain. On
 any failure the raw transcript (with regex-applied commands) is inserted and the Flow bar shows **cleanup
 skipped**; History keeps every attempt's reason. A settings problem that keeps recurring (rejected key, a model the
 key may not use, a retired model) is shown once per run, even when a fallback model covered for it. "Undo AI edit"
-in History puts the raw transcript on the clipboard. The endpoint and models are editable, so any
-OpenAI-compatible service can replace Groq; Settings › API › Test keys tries every model of the chain.
+in History puts the raw transcript on the clipboard. The endpoint and models are editable (a proxy in front of
+Anthropic's API works); Settings › API › Test keys tries every model of the chain.
 
 ## App-aware rules
 
@@ -146,7 +149,7 @@ and counted.
 ## Settings
 
 Tabs: **General** (Flow bar mode, autostart, update check, GitHub token for a private fork, dictation cap,
-language codes), **API** (DPAPI-encrypted AssemblyAI and Groq keys, "Test keys" reports AssemblyAI and every model of
+language codes), **API** (DPAPI-encrypted AssemblyAI and Anthropic keys, "Test keys" reports AssemblyAI and every model of
 the cleanup chain separately, speech model, cleanup endpoint, model and fallbacks), **Hotkey** (chord recorder,
 which only watches the chord while it has focus; accept injected keys), **Audio** (device picker with live meter,
 keep the microphone ready; a chosen microphone that is not connected falls back to the default one), **Style**
@@ -155,7 +158,7 @@ what was changed in the window, so terms, remembered styles and use counts chang
 
 ## First run, autostart, updates
 
-- A three-step wizard (AssemblyAI and Groq keys with test, microphone meter, hotkey test with a Ctrl+Alt
+- A three-step wizard (AssemblyAI and Anthropic keys with test, microphone meter, hotkey test with a Ctrl+Alt
   alternative) runs on first start or when no AssemblyAI key is configured. The hotkey test only watches the chord:
   nothing is recorded, uploaded, pasted or stored.
 - Autostart is on by default. An installed build re-registers the per-user Run key (launching
@@ -172,11 +175,12 @@ what was changed in the window, so terms, remembered styles and use counts chang
 
 ## Privacy and cost
 
-Audio goes to AssemblyAI for transcription and the transcript to Groq for cleanup; nothing else leaves the
+Audio goes to AssemblyAI for transcription and the transcript to Anthropic for cleanup; nothing else leaves the
 machine. Both keys (and the optional GitHub token) are DPAPI-protected for the current user; a key that cannot be
 decrypted (a data folder copied from another PC or user) is shown as missing. History shows an estimate per
 dictation from the time the streaming session was open, which is what AssemblyAI bills ($0.45/h for Universal-3.5
-Pro or $0.15/h for the standard model; Groq's free tier costs nothing). The AssemblyAI dashboard is authoritative.
+Pro or $0.15/h for the standard model) plus the cleanup's tokens at Anthropic's list price ($0.10 / $0.50 per
+million for Haiku 5.5). The AssemblyAI and Claude Console dashboards are authoritative.
 No connection is kept warm while idle because sessions are billed per second.
 
 ## Diagnostics

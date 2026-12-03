@@ -801,12 +801,12 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
     public async Task A_recurring_cleanup_problem_is_reported_once_per_run()
     {
         // Even when a fallback model covered for it: otherwise the preferred model could silently stop being used.
-        _post.Problem = "The Groq key may not use a.";
+        _post.Problem = "The Anthropic key may not use a.";
         await StartAsync();
         await DictateAsync("One.");
         await DictateAsync("Two.");
 
-        Assert.Single(_notifier.Toasts, t => t.Message == "The Groq key may not use a.");
+        Assert.Single(_notifier.Toasts, t => t.Message == "The Anthropic key may not use a.");
         Assert.All(_history.Records, r => Assert.Null(r.FailureReason));
     }
 

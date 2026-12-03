@@ -6,8 +6,8 @@ clipboard with a toast. Native .NET 8 + WPF, tray-resident, ~60 MB idle.
 
 - **Speech-to-text**: AssemblyAI Universal-3.5 Pro streaming (WebSocket, 16 kHz PCM), with the personal
   dictionary sent as keyterms. Hold the chord to dictate, or double-tap it for hands-free.
-- **Cleanup and tone**: one call to Groq's free-tier models (levels None/Light/Medium/High, tones
-  Neutral/Formal/Casual) with a fallback chain and strict output validation. If Groq is unavailable the raw
+- **Cleanup and tone**: one call to Claude Haiku 5.5 through Anthropic's API (levels None/Light/Medium/High, tones
+  Neutral/Formal/Casual) with strict output validation. If Claude is unavailable the raw
   transcript is inserted and the Flow bar shows "cleanup skipped". The overlay can be the full bar, a tiny
   level-only pill, or hidden.
 - **App-aware**: optional per-application rules (none by default, so every app follows your Style settings; add
@@ -33,7 +33,7 @@ SmartScreen may show "More info → Run anyway" the first time.
 
 To move to another PC, quit the app and copy `%LOCALAPPDATA%\ThomasWCode\DictationApp`. Keep the same Windows user
 folder path (otherwise History's recordings no longer match their records and are swept a day later), enter the
-API keys again (they are encrypted for this Windows user; setting `ASSEMBLYAI_API_KEY` and `GROQ_API_KEY` also
+API keys again (they are encrypted for this Windows user; setting `ASSEMBLYAI_API_KEY` and `ANTHROPIC_API_KEY` also
 works) and pick the microphone again.
 
 ## Build and run
