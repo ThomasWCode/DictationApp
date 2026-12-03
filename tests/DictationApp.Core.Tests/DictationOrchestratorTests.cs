@@ -1230,6 +1230,33 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task A_closing_turn_that_ends_before_the_speech_does_wait_for_the_summary()
+    {
+        _transcriber.SummaryGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await StartAsync();
+        _hotkey.PressChord();
+        await WaitForState(DictationState.Arming);
+        _transcriber.CompleteConnect();
+        await WaitForState(DictationState.Recording);
+        for (var i = 1; i <= 20; i++)
+        {
+            _capture.Emit((byte)i); // 2 s of speech
+        }
+
+        // A turn from an earlier pause closes at 0.1 s: the last words are still on their way.
+        _transcriber.RaiseTurn(0, "Early words.", endOfTurn: true, formatted: true, endMs: 100);
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        _hotkey.ReleaseChord();
+        await Task.Delay(400);
+        Assert.Null(_inserter.LastText);
+        _transcriber.RaiseTurn(1, "And the rest.", endOfTurn: true, formatted: true, endMs: 2000);
+        _transcriber.SummaryGate.SetResult();
+        await WaitForIdleSession();
+
+        Assert.Equal("Early words. And the rest.", Assert.Single(_history.Records).RawTranscript);
+    }
+
+    [Fact]
     public async Task The_cleanup_starts_once_the_closing_turn_is_in_before_the_summary()
     {
         _transcriber.SummaryGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
