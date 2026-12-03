@@ -53,12 +53,6 @@ public sealed class DictationOrchestrator : BackgroundService
 
     public static readonly TimeSpan ReconnectMaxDelay = TimeSpan.FromSeconds(4);
 
-    /// <summary>A frame at least this fraction of the loudest so far counts as speech (see <c>ClosedCoversSpeech</c>).</summary>
-    private const float LoudFraction = 0.25f;
-
-    /// <summary>How far before the end of the speech the closing turn's last word may end and still be taken as covering it.</summary>
-    public static readonly TimeSpan CoverTolerance = TimeSpan.FromMilliseconds(600);
-
     /// <summary>Audio a connection may still have to process when the dictation finishes without the summary being checked.</summary>
     public const long BacklogToleranceMs = 1500;
 
@@ -822,11 +816,7 @@ public sealed class DictationOrchestrator : BackgroundService
             var turnsClosed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var handshake = transcriber.ShutdownAsync(HandshakeCap, ct, () => turnsClosed.TrySetResult());
             // Not with a backlog: its summary must be read before the transcript can be trusted (see below).
-            // And only when the closing turn reaches the end of the speech: a turn from an earlier pause can close just as
-            // the handshake starts, while the last words are still on their way.
-            var early = streamEnd.BacklogMs <= BacklogToleranceMs
-                && await Task.WhenAny(turnsClosed.Task, handshake).ConfigureAwait(false) == turnsClosed.Task
-                && session.ClosedCoversSpeech();
+            var early = streamEnd.BacklogMs <= BacklogToleranceMs && await Task.WhenAny(turnsClosed.Task, handshake).ConfigureAwait(false) == turnsClosed.Task;
             TerminationMessage? termination = null;
             if (early)
             {
@@ -1101,7 +1091,6 @@ public sealed class DictationOrchestrator : BackgroundService
                 if (turn.EndOfTurn && turn.Words is { Count: > 0 } words)
                 {
                     session.ConfirmUntil(Volatile.Read(ref segmentStartMs[0]) + (long)words[^1].End);
-                    session.ClosedUntil(Volatile.Read(ref segmentStartMs[0]) + (long)words[^1].End);
                 }
             };
             Action<Exception> onFault = ex => fault.TrySetResult(ex);
@@ -2069,33 +2058,11 @@ public sealed class DictationOrchestrator : BackgroundService
 
         public void OnFrame(AudioFrame frame)
         {
-            var total = Interlocked.Add(ref _bytes, frame.Pcm16.Length);
+            Interlocked.Add(ref _bytes, frame.Pcm16.Length);
             LastPeak = frame.Peak;
             MaxPeak = Math.Max(MaxPeak, frame.Peak);
-
-            // Speech, roughly: a frame at least a quarter as loud as the loudest so far. Silence after the last word is not.
-            if (frame.Peak >= LoudFraction * MaxPeak)
-            {
-                Volatile.Write(ref _lastLoudEndMs, total * 1000 / BytesPerSecond);
-            }
-
             FrameCount++;
         }
-
-        private long _lastLoudEndMs;
-        private long _closedEndMs;
-
-        /// <summary>The latest closed turn's last word ends at <paramref name="ms"/> into the recording.</summary>
-        public void ClosedUntil(long ms)
-        {
-            if (ms > Volatile.Read(ref _closedEndMs))
-            {
-                Volatile.Write(ref _closedEndMs, ms);
-            }
-        }
-
-        /// <summary>The closed turns reach the end of the speech (within <see cref="CoverTolerance"/>).</summary>
-        public bool ClosedCoversSpeech() => Volatile.Read(ref _closedEndMs) + (long)CoverTolerance.TotalMilliseconds >= Volatile.Read(ref _lastLoudEndMs);
 
         public void AttachTranscriber(IStreamingTranscriber transcriber) => Volatile.Write(ref _transcriber, transcriber);
 

@@ -35,6 +35,12 @@ public sealed class AssemblyAiStreamingTranscriber : IStreamingTranscriber
     // Formatted turns were asked for: an unformatted closing turn is followed by its formatted version.
     private volatile bool _formatTurns = true;
     private volatile bool _hasOpenTurn;
+
+    // The latest turn's order: with _hasOpenTurn, the turn still being spoken.
+    private volatile int _lastTurnOrder = -1;
+
+    // Only an end of turn this late in the order answers the ForceEndpoint (see ShutdownAsync).
+    private volatile int _closingTurnFrom = int.MinValue;
     private volatile bool _closing;
 
     /// <summary>The socket failure, remembered even while closing so shutdown can report a truncated session.</summary>
@@ -149,7 +155,12 @@ public sealed class AssemblyAiStreamingTranscriber : IStreamingTranscriber
             await SendAudioAsync(silence, token).ConfigureAwait(false);
 
             // 2. ForceEndpoint and wait for the closing Turn.
+            // The server handles ForceEndpoint after every frame sent before it, so the end of the turn open now covers
+            // all the speech. An earlier turn's end (its formatted copy, late) does not: it is not waited for. With no
+            // turn open the client cannot tell a finished transcript from a server still catching up, so the caller is
+            // not told the turns are closed and waits for the summary.
             var hadOpenTurn = _hasOpenTurn;
+            _closingTurnFrom = hadOpenTurn ? _lastTurnOrder : int.MinValue;
             var eot = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             _endOfTurnTcs = eot;
             await SendJsonAsync(new { type = "ForceEndpoint" }, token).ConfigureAwait(false);
@@ -157,7 +168,10 @@ public sealed class AssemblyAiStreamingTranscriber : IStreamingTranscriber
             {
                 await eot.Task.WaitAsync(hadOpenTurn ? EndOfTurnWaitOpen : EndOfTurnWaitClosed, token).ConfigureAwait(false);
                 // The closing turn is in: the transcript is whole, and the caller need not wait for the summary.
-                turnsClosed?.Invoke();
+                if (hadOpenTurn)
+                {
+                    turnsClosed?.Invoke();
+                }
             }
             catch (TimeoutException)
             {
@@ -366,11 +380,12 @@ public sealed class AssemblyAiStreamingTranscriber : IStreamingTranscriber
                 // Length only: log files are kept 14 days, longer than the history retention may allow for dictated text.
                 _logger.LogDebug("Turn {Order} eot={Eot} fmt={Fmt} conf={Conf:0.00} chars={Chars}", turn.TurnOrder, turn.EndOfTurn, turn.TurnIsFormatted, turn.EndOfTurnConfidence, turn.BestText.Length);
                 _hasOpenTurn = !turn.EndOfTurn;
+                _lastTurnOrder = turn.TurnOrder;
 
                 // The turn reaches the transcript first: whoever waits for the closing turn then reads it whole. With
                 // formatted turns, the closing turn counts in its formatted form, which follows the unformatted one.
                 TurnReceived?.Invoke(turn);
-                if (turn.EndOfTurn && (turn.TurnIsFormatted || !_formatTurns))
+                if (turn.EndOfTurn && (turn.TurnIsFormatted || !_formatTurns) && turn.TurnOrder >= _closingTurnFrom)
                 {
                     _endOfTurnTcs?.TrySetResult(true);
                 }
