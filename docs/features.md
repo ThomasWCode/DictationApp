@@ -14,6 +14,7 @@ updates, Open logs folder, Quit). Double-clicking the tray icon opens History.
 | Short tap | A lone press shorter than 300 ms (timed from the key presses themselves, however long the start-up takes) is cancelled once the 400 ms double-tap window has passed: nothing is inserted or stored. The streaming session has usually not begun by then; if it has, at most a fraction of a second is billed. |
 | Start menu stays closed | When a chord containing Win fires, an unassigned virtual key (0xE8) is injected so Windows treats the Win press as part of a combination. Win alone still opens Start; Win+E, Win+D and friends work normally. |
 | Escape | Discards the current dictation while it records (the chord held, or hands-free until it stops): nothing is inserted or stored. Once released or stopped, the dictation always finishes into the field or onto the clipboard, and Escape goes to the app as usual. |
+| Network trouble | A connection that cannot be made or drops never ends the recording: the microphone goes on, the stream reconnects with a growing delay (0.5 s doubling to 4 s) and sends again the audio no finished turn covers, so nothing said during the outage is lost and the new session's turns join the old. The Flow bar reads "Offline · still recording" meanwhile. If the connection is still down when you finish, it gets 3 s more; then the dictation is saved in History with its audio, a toast says so, and it is transcribed again by itself once the PC is online (up to 8 tries, with a toast; the text is copied to the clipboard only if that is within 90 s of the dictation's end, otherwise it waits in History as "Transcribed"). The recording is written to a file even with "Store audio" off, and deleted once the dictation is safely in. |
 | Quitting mid-dictation | Quit, sign-out or shutdown during a dictation keeps it in History as Failed ("Interrupted") with its audio and the words heard, for Retry. A dictation cut short by a crash or a power cut is recovered the same way at the next start. |
 | Arrow keys while holding | ←/→ cycle the tone (Neutral → Formal → Casual), ↑/↓ cycle the cleanup level. While the chord is held every other key is swallowed so Win+Ctrl+Left cannot switch virtual desktops mid-sentence. |
 | Remembered style | A tone or level change (arrow keys or chips) is remembered for next time: if an app rule applied, that rule is updated (change it in Teams, Teams remembers); otherwise it becomes the new default. Settings › Style › "Remember tone and cleanup changes" turns this off, making changes apply to one dictation only. |
@@ -134,7 +135,8 @@ model used and failure reason. The History window offers:
   and messages as a live dictation);
 - Retry for Failed/Pending records with audio: re-streams the WAV at real time (AssemblyAI cannot process a faster
   stream in time, so a retry takes about as long as the recording), cleans it up, copies the result. A retry that
-  does not finish keeps the earlier words and can be tried again;
+  does not finish keeps the earlier words and can be tried again. A dictation saved because the network let it down
+  is retried automatically once online (see Network trouble above);
 - Undo AI edit; Delete;
 - a footer with count, records with audio and total estimated cost.
 

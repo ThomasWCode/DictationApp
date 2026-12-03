@@ -63,6 +63,8 @@ public sealed partial class FlowBarViewModel : ObservableObject
         ChipsEnabled = status.State is DictationState.Arming or DictationState.Recording;
         StateText = status.State switch
         {
+            // The connection is down and reconnecting: the recording goes on, and the user is told what happened at the end.
+            DictationState.Arming or DictationState.Recording when status.StreamOffline => "Offline · still recording",
             DictationState.Arming => "Listening…",
             DictationState.Recording => "Listening",
             DictationState.Finalising => "Finishing…",

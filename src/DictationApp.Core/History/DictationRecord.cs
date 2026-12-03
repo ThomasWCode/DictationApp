@@ -8,6 +8,9 @@ public enum RecordStatus
     Inserted,
     CopiedOnly,
     Failed,
+
+    /// <summary>An automatic retry finished too long after the dictation to take over the clipboard; the text is in History.</summary>
+    Transcribed,
 }
 
 public enum RetentionPolicy

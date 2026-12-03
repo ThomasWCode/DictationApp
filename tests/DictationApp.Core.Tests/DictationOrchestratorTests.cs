@@ -32,6 +32,7 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
     private readonly DictationStatusHub _hub = new();
     private readonly CapturingLogger<DictationOrchestrator> _log = new();
     private readonly DictationOrchestrator _orchestrator;
+    private readonly RecordingRetries _retries = new();
 
     public DictationOrchestratorTests()
     {
@@ -54,7 +55,15 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
             new InsertionTextFormatter(_clock),
             new AppPaths(_dir),
             _log,
-            _clock);
+            _clock,
+            retries: _retries);
+    }
+
+    private sealed class RecordingRetries : IRetryScheduler
+    {
+        public List<long> Scheduled { get; } = [];
+
+        public void Schedule(long recordId) => Scheduled.Add(recordId);
     }
 
     public async ValueTask DisposeAsync()
@@ -94,7 +103,14 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
 
     private async Task WaitForIdleSession()
     {
-        await WaitFor(() => _orchestrator.State == DictationState.Idle, "idle");
+        try
+        {
+            await WaitFor(() => _orchestrator.State == DictationState.Idle, "idle");
+        }
+        catch (TimeoutException e)
+        {
+            throw new TimeoutException(e.Message + " (state " + _orchestrator.State + "; log: " + string.Join(" | ", _log.Messages.TakeLast(8)) + ")");
+        }
         if (_orchestrator.CurrentSessionTask is { } t)
         {
             await t.WaitAsync(TimeSpan.FromSeconds(5));
@@ -249,9 +265,10 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
         await StartAsync();
         _hotkey.PressChord();
         await WaitFor(() => Volatile.Read(ref lookups) == 1, "the lookup started");
-        _clock.Advance(DictationOrchestrator.LookupTimeout);
+        // Connected first: the clock moving on would otherwise time out the connection too (it runs on the same clock).
         _transcriber.CompleteConnect();
         await WaitForState(DictationState.Recording);
+        _clock.Advance(DictationOrchestrator.LookupTimeout);
         _transcriber.RaiseTurn(0, "Still here.", endOfTurn: true, formatted: true);
         _hotkey.ReleaseChord();
         await WaitFor(() => Volatile.Read(ref lookups) == 2, "the insertion's lookup started");
@@ -596,22 +613,33 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Connect_failure_keeps_audio_and_records_failed()
+    public async Task A_connection_that_never_comes_keeps_recording_and_saves_the_dictation_for_a_retry()
     {
         await StartAsync();
         _hotkey.PressChord();
         await WaitForState(DictationState.Arming);
         _capture.Emit(1);
-        _capture.Emit(2);
         _transcriber.FailConnect(new System.Net.WebSockets.WebSocketException("offline"));
+        await WaitFor(() => _hub.Current.StreamOffline, "offline shown");
+
+        // Still recording: the microphone goes on.
+        Assert.True(_capture.IsRunning);
+        _capture.Emit(2);
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        _hotkey.ReleaseChord();
+        await WaitForState(DictationState.Finalising); // the release is handled before the clock moves on
+        _clock.Advance(DictationOrchestrator.ReleaseReconnectGrace + TimeSpan.FromSeconds(1));
         await WaitForIdleSession();
 
         var record = Assert.Single(_history.Records);
         Assert.Equal(RecordStatus.Failed, record.Status);
+        Assert.StartsWith(DictationOrchestrator.OfflineReason, record.FailureReason);
         Assert.NotNull(record.AudioPath);
         Assert.True(_sinks.Last!.Completed);
-        Assert.Contains(_notifier.Toasts, t => t.Title == "Network error");
-        Assert.Equal("Failed", _hub.Current.Badge);
+        Assert.Equal([record.Id], _retries.Scheduled);
+        Assert.Contains(_notifier.Toasts, t => t.Title == "Network dropped" && t.Message.Contains("when you are back online", StringComparison.Ordinal));
+        Assert.Equal("Saved for retry", _hub.Current.Badge);
+        Assert.Null(_inserter.LastText);
     }
 
     [Fact]
@@ -862,7 +890,8 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
         var record = Assert.Single(_history.Records);
         Assert.Equal(RecordStatus.Failed, record.Status);
         Assert.NotNull(record.AudioPath);
-        Assert.Contains(_notifier.Toasts, t => t.Title == "Network error");
+        Assert.Contains(_notifier.Toasts, t => t.Title == "Network dropped");
+        Assert.Equal([record.Id], _retries.Scheduled);
     }
 
     [Fact]
@@ -904,7 +933,7 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Failure_without_audio_keeps_the_partial_transcript()
+    public async Task A_drop_mid_recording_keeps_the_words_and_the_audio_even_with_store_audio_off()
     {
         await _settings.UpdateAsync(s => s.StoreAudio = false);
         await StartAsync();
@@ -913,31 +942,130 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
         _transcriber.CompleteConnect();
         await WaitForState(DictationState.Recording);
         _capture.Emit(1);
-        _transcriber.RaiseTurn(0, "half a sentence", endOfTurn: false);
-        await WaitFor(() => _hub.Current.LiveText == "half a sentence", "live text");
+        _transcriber.RaiseTurn(0, "Half a sentence.", endOfTurn: true);
+        await WaitFor(() => _hub.Current.LiveText == "Half a sentence.", "live text");
         _transcriber.Fault(new System.Net.WebSockets.WebSocketException("dropped"));
+        await WaitFor(() => _hub.Current.StreamOffline, "offline shown");
+        _capture.Emit(2);
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        _hotkey.ReleaseChord();
+        await WaitForState(DictationState.Finalising); // the release is handled before the clock moves on
+        _clock.Advance(DictationOrchestrator.ReleaseReconnectGrace + TimeSpan.FromSeconds(1));
         await WaitForIdleSession();
 
         var record = Assert.Single(_history.Records);
         Assert.Equal(RecordStatus.Failed, record.Status);
-        Assert.Equal("half a sentence", record.RawTranscript);
-        Assert.Null(record.AudioPath);
-        Assert.Null(_sinks.Last);
-        Assert.Contains(_notifier.Toasts, t => t.Message.Contains("saved in History", StringComparison.Ordinal));
+        Assert.Equal("Half a sentence.", record.RawTranscript);
+        // Kept for the retry even with "Store audio" off; it goes once the retry has transcribed it.
+        Assert.NotNull(record.AudioPath);
+        Assert.Equal([record.Id], _retries.Scheduled);
     }
 
     [Fact]
-    public async Task Failure_with_neither_audio_nor_words_only_toasts()
+    public async Task A_discard_while_offline_stops_reconnecting()
     {
-        await _settings.UpdateAsync(s => s.StoreAudio = false);
         await StartAsync();
         _hotkey.PressChord();
         await WaitForState(DictationState.Arming);
         _transcriber.FailConnect(new System.Net.WebSockets.WebSocketException("offline"));
+        await WaitFor(() => _hub.Current.StreamOffline, "offline shown");
+        _hotkey.Escape();
+        await WaitForIdleSession();
+        var calls = _transcriber.ConnectCalls;
+
+        // Time passes and the network would be back: the discarded dictation's stream must be gone.
+        _clock.Advance(TimeSpan.FromSeconds(30));
+        await Task.Delay(200);
+        Assert.Equal(calls, _transcriber.ConnectCalls);
+        Assert.Empty(_history.Records);
+    }
+
+    [Fact]
+    public async Task A_backlog_the_server_did_not_process_is_saved_for_a_retry_not_pasted()
+    {
+        await StartAsync();
+        _hotkey.PressChord();
+        await WaitForState(DictationState.Arming);
+        for (var i = 1; i <= 20; i++)
+        {
+            _capture.Emit((byte)i); // 2 s said while offline
+        }
+
+        _transcriber.FailConnect(new System.Net.WebSockets.WebSocketException("offline"));
+        await WaitFor(() => _hub.Current.StreamOffline, "offline shown");
+        // The connection comes back at the release: the 2 s go out at once, and the summary says only 0.2 s was processed.
+        _transcriber.ProcessedSeconds = 0.2;
+        _transcriber.RaiseTurnsOnConnect("Only the start.");
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        _hotkey.ReleaseChord();
+        await WaitForState(DictationState.Finalising);
+        await WaitFor(() => _transcriber.ConnectCalls >= 2, "reconnecting");
+        _transcriber.CompleteConnect();
+        await WaitForIdleSession();
+
+        Assert.Null(_inserter.LastText);
+        var record = Assert.Single(_history.Records);
+        Assert.Equal(RecordStatus.Failed, record.Status);
+        Assert.Contains("catch up", record.FailureReason);
+    }
+
+    [Fact]
+    public async Task Offline_with_nothing_recorded_only_says_so()
+    {
+        await StartAsync();
+        _hotkey.PressChord();
+        await WaitForState(DictationState.Arming);
+        _transcriber.FailConnect(new System.Net.WebSockets.WebSocketException("offline"));
+        await WaitFor(() => _hub.Current.StreamOffline, "offline shown");
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        _hotkey.ReleaseChord();
+        await WaitForState(DictationState.Finalising); // the release is handled before the clock moves on
+        _clock.Advance(DictationOrchestrator.ReleaseReconnectGrace + TimeSpan.FromSeconds(1));
         await WaitForIdleSession();
 
         Assert.Empty(_history.Records);
-        Assert.Contains(_notifier.Toasts, t => t.Title == "Dictation failed");
+        Assert.Empty(_retries.Scheduled);
+        Assert.Contains(_notifier.Toasts, t => t.Title == "Network dropped" && t.Message == "Nothing was recorded.");
+    }
+
+    [Fact]
+    public async Task A_dropped_connection_reconnects_sends_the_unheard_audio_again_and_joins_the_turns()
+    {
+        await StartAsync();
+        _hotkey.PressChord();
+        await WaitForState(DictationState.Arming);
+        _transcriber.CompleteConnect();
+        await WaitForState(DictationState.Recording);
+        _capture.Emit(1);
+        await WaitFor(() => _transcriber.Sent.Count == 1, "frame 1 sent");
+        // Turn 0 closes over frame 1 (0-100 ms); frame 2 belongs to the open turn 1 when the connection drops.
+        _transcriber.RaiseTurn(0, "Hello.", endOfTurn: true, formatted: true, endMs: 100);
+        _capture.Emit(2);
+        await WaitFor(() => _transcriber.Sent.Count == 2, "frame 2 sent");
+        _transcriber.RaiseTurn(1, "wor", endOfTurn: false);
+        _transcriber.Fault(new System.Net.WebSockets.WebSocketException("dropped"));
+        await WaitFor(() => _hub.Current.StreamOffline, "offline shown");
+        _capture.Emit(3); // said during the outage
+        _clock.Advance(TimeSpan.FromSeconds(1)); // the reconnection delay
+        await WaitFor(() => _transcriber.ConnectCalls == 2, "reconnecting");
+        lock (_transcriber.Sent)
+        {
+            _transcriber.Sent.Clear();
+        }
+
+        _transcriber.CompleteConnect();
+        await WaitFor(() => !_hub.Current.StreamOffline, "back online");
+        _capture.Emit(4);
+        // Frame 1 is covered by a closed turn; frames 2 and 3 are sent again, then the live frame 4.
+        await WaitFor(() => { lock (_transcriber.Sent) { return _transcriber.Sent.SequenceEqual(new byte[] { 2, 3, 4 }); } }, "frames sent again");
+        _transcriber.RaiseTurn(0, "World.", endOfTurn: true, formatted: true);
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        _hotkey.ReleaseChord();
+        await WaitForIdleSession();
+
+        Assert.Equal("Hello. World.", Assert.Single(_history.Records).RawTranscript);
+        Assert.NotNull(_inserter.LastText);
+        Assert.Empty(_retries.Scheduled);
     }
 
     [Fact]
@@ -1099,6 +1227,69 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
         Assert.Equal(DictationState.Recording, _orchestrator.State);
         _hotkey.Escape();
         await WaitForIdleSession();
+    }
+
+    [Fact]
+    public async Task An_automatic_retry_copies_the_text_and_drops_audio_kept_only_for_it()
+    {
+        await _settings.UpdateAsync(s => s.StoreAudio = false);
+        await StartAsync();
+        var wav = Path.Combine(_dir, "kept.wav");
+        await File.WriteAllBytesAsync(wav, new byte[100]);
+        var id = await _history.InsertAsync(new DictationRecord { Status = RecordStatus.Failed, AudioPath = wav, FailureReason = DictationOrchestrator.OfflineReason + "x", CreatedAt = _clock.GetUtcNow(), UpdatedAt = _clock.GetUtcNow() });
+        _transcriber.CompleteConnect();
+        _transcriber.OnConnected = () => _transcriber.RaiseTurn(0, "Saved words.", endOfTurn: true, formatted: true);
+        _capture.CompleteOnStart = true;
+
+        Assert.Equal(RetryResult.Done, await _orchestrator.RetryAutomaticallyAsync(id, lastAttempt: false, CancellationToken.None));
+        Assert.Equal("Saved words. [cleaned]", _clipboard.Text);
+        Assert.Contains(_notifier.Toasts, t => t.Title == "Saved dictation transcribed");
+        Assert.Null((await _history.GetAsync(id))!.AudioPath);
+        Assert.False(File.Exists(wav));
+    }
+
+    [Fact]
+    public async Task An_automatic_retry_long_after_the_dictation_transcribes_without_copying()
+    {
+        await StartAsync();
+        var wav = Path.Combine(_dir, "late.wav");
+        await File.WriteAllBytesAsync(wav, new byte[100]);
+        var id = await _history.InsertAsync(new DictationRecord { Status = RecordStatus.Failed, AudioPath = wav, CreatedAt = _clock.GetUtcNow(), UpdatedAt = _clock.GetUtcNow() });
+        _clock.Advance(TimeSpan.FromMinutes(5));
+        _transcriber.CompleteConnect();
+        _transcriber.OnConnected = () => _transcriber.RaiseTurn(0, "Late words.", endOfTurn: true, formatted: true);
+        _capture.CompleteOnStart = true;
+
+        Assert.Equal(RetryResult.Done, await _orchestrator.RetryAutomaticallyAsync(id, lastAttempt: false, CancellationToken.None));
+        Assert.Null(_clipboard.Text);
+        var record = await _history.GetAsync(id);
+        Assert.Equal(RecordStatus.Transcribed, record!.Status);
+        Assert.Contains(_notifier.Toasts, t => t.Title == "Saved dictation transcribed" && t.Message.Contains("in History", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task An_automatic_retry_of_a_dictation_already_retried_gives_up_quietly()
+    {
+        await StartAsync();
+        var id = await _history.InsertAsync(new DictationRecord { Status = RecordStatus.CopiedOnly, AudioPath = Path.Combine(_dir, "x.wav"), CreatedAt = _clock.GetUtcNow(), UpdatedAt = _clock.GetUtcNow() });
+
+        Assert.Equal(RetryResult.GiveUp, await _orchestrator.RetryAutomaticallyAsync(id, lastAttempt: false, CancellationToken.None));
+        Assert.Empty(_notifier.Toasts);
+        Assert.False(_transcriber.ConnectStarted);
+    }
+
+    [Fact]
+    public async Task An_automatic_retry_that_cannot_connect_tries_later_quietly()
+    {
+        await StartAsync();
+        var wav = Path.Combine(_dir, "kept.wav");
+        await File.WriteAllBytesAsync(wav, new byte[100]);
+        var id = await _history.InsertAsync(new DictationRecord { Status = RecordStatus.Failed, AudioPath = wav, CreatedAt = _clock.GetUtcNow(), UpdatedAt = _clock.GetUtcNow() });
+        _transcriber.FailConnect(new System.Net.WebSockets.WebSocketException("offline"));
+
+        Assert.Equal(RetryResult.TryLater, await _orchestrator.RetryAutomaticallyAsync(id, lastAttempt: false, CancellationToken.None));
+        Assert.Empty(_notifier.Toasts);
+        Assert.True(File.Exists(wav));
     }
 
     [Fact]
@@ -1328,6 +1519,13 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
 
         public int FramesReceived { get; private set; }
 
+        /// <summary>The fill byte of every frame sent, in order.</summary>
+        public List<byte> Sent { get; } = [];
+
+        public int ConnectCalls => Volatile.Read(ref _connectCalls);
+
+        private int _connectCalls;
+
         public bool ShutdownCalled { get; private set; }
 
         public bool Aborted { get; private set; }
@@ -1341,8 +1539,8 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
 
         public void FailConnect(Exception ex) => _connect.TrySetException(ex);
 
-        public void RaiseTurn(int order, string text, bool endOfTurn, bool formatted = false) =>
-            TurnReceived?.Invoke(new TurnMessage { TurnOrder = order, Utterance = text, Transcript = text, EndOfTurn = endOfTurn, TurnIsFormatted = formatted });
+        public void RaiseTurn(int order, string text, bool endOfTurn, bool formatted = false, double? endMs = null) =>
+            TurnReceived?.Invoke(new TurnMessage { TurnOrder = order, Utterance = text, Transcript = text, EndOfTurn = endOfTurn, TurnIsFormatted = formatted, Words = endMs is { } end ? [new WordInfo { Text = text, End = end }] : null });
 
         public void Fault(Exception ex) => Faulted?.Invoke(ex);
 
@@ -1353,6 +1551,7 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
         public async Task<BeginMessage> ConnectAsync(SessionOptions options, CancellationToken ct)
         {
             ConnectStarted = true;
+            Interlocked.Increment(ref _connectCalls);
             Options = options;
             var begin = await _connect.Task.WaitAsync(ct);
             IsConnected = true;
@@ -1365,6 +1564,10 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
             if (pcm16.Length == AudioFrame.BytesPerFrame && pcm16.Span[0] != 0)
             {
                 FramesReceived++;
+                lock (Sent)
+                {
+                    Sent.Add(pcm16.Span[0]);
+                }
             }
 
             return ValueTask.CompletedTask;
@@ -1380,6 +1583,9 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
 
         /// <summary>The handshake hits its cap without a Termination summary (and without a fault).</summary>
         public bool NoTermination { get; set; }
+
+        /// <summary>The audio the Termination summary says was processed.</summary>
+        public double ProcessedSeconds { get; set; } = 1.5;
 
         public Task<TerminationMessage?> ShutdownAsync(TimeSpan hardCap, CancellationToken ct)
         {
@@ -1401,7 +1607,7 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
                 return Task.FromResult<TerminationMessage?>(null);
             }
 
-            return Task.FromResult<TerminationMessage?>(new TerminationMessage { AudioDurationSeconds = 1.5, SessionDurationSeconds = 2 });
+            return Task.FromResult<TerminationMessage?>(new TerminationMessage { AudioDurationSeconds = ProcessedSeconds, SessionDurationSeconds = 2 });
         }
 
         public Task AbortAsync()

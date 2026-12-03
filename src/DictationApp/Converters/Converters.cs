@@ -65,7 +65,7 @@ public sealed class StatusToBrushConverter : IValueConverter
     public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) => value switch
     {
         RecordStatus.Inserted => Inserted,
-        RecordStatus.CopiedOnly => Copied,
+        RecordStatus.CopiedOnly or RecordStatus.Transcribed => Copied,
         RecordStatus.Failed => Failed,
         _ => Pending,
     };
