@@ -55,7 +55,9 @@ public sealed class TrayIcon : IDisposable
                 Shell.OpenUri(uri);
             }
         };
-        _icon.ForceCreate();
+        // H.NotifyIcon's default puts the whole process into Efficiency mode (throttled, Idle priority), which let any
+        // other load delay the keyboard hook and the microphone: a hook that answers late loses the press.
+        _icon.ForceCreate(enablesEfficiencyMode: false);
         _hub.Changed += OnStatusChanged;
         _settings.Changed += s => Application.Current.Dispatcher.BeginInvoke(() =>
         {

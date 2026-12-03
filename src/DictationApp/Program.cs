@@ -1,5 +1,6 @@
 using System.Threading;
 using DictationApp.Cli;
+using DictationApp.Windows.Startup;
 using Velopack;
 
 namespace DictationApp;
@@ -11,8 +12,11 @@ public static class Program
     [STAThread]
     public static int Main(string[] args)
     {
-        // Velopack must run first: it handles install/update/uninstall hooks and may exit the process.
-        VelopackApp.Build().Run();
+        // Velopack must run first: it handles install/update/uninstall hooks and may exit the process. Uninstalling
+        // removes the logon task and Run key entry, which would otherwise point at a deleted program.
+        VelopackApp.Build()
+            .OnBeforeUninstallFastCallback(_ => Autostart.Set(false, string.Empty))
+            .Run();
 
         var options = CommandLineOptions.Parse(args);
         if (options.IsCliMode)

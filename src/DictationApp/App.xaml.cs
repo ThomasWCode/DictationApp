@@ -52,6 +52,18 @@ public partial class App : Application
             _host = HostFactory.Build(_options, ui: true);
             _logger = _host.Services.GetRequiredService<ILogger<App>>();
             _logger.LogInformation("DictationApp {Version} starting", typeof(App).Assembly.GetName().Version);
+            try
+            {
+                if (ProcessResponsiveness.Ensure() is { } changed)
+                {
+                    _logger.LogInformation("Process responsiveness: {Changes}", changed);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not leave Efficiency mode");
+            }
+
             await _host.StartAsync();
 
             var settings = _host.Services.GetRequiredService<ISettingsStore>();
@@ -123,9 +135,10 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// Installed builds keep the per-user Run key pointing at themselves whenever Autostart is on, so a
-    /// fresh install (or an update that moved the executable) starts with Windows without any user action.
-    /// Development builds leave the key alone; the Settings checkbox still works for them.
+    /// Installed builds keep the logon task (or, if Task Scheduler refuses, the per-user Run key) pointing at
+    /// themselves whenever Autostart is on, so a fresh install (or an update that moved the executable) starts with
+    /// Windows without any user action, and an older version's Run key entry moves to the task. Off the UI thread:
+    /// it calls schtasks. Development builds leave it alone; the Settings checkbox still works for them.
     /// </summary>
     private void EnsureAutostart(ISettingsStore settings)
     {
@@ -139,8 +152,18 @@ public partial class App : Application
             var updates = _host!.Services.GetRequiredService<UpdateCheckService>();
             if (updates.IsInstalled)
             {
-                RunKeyAutostart.Set(true, exe);
-                _logger?.LogInformation("Autostart registered for {Path}", exe);
+                _ = Task.Run(() =>
+                {
+                    try
+                    {
+                        var how = Autostart.Ensure(exe);
+                        _logger?.LogInformation("Autostart registered for {Path} ({How})", exe, how);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger?.LogWarning(ex, "Could not register autostart");
+                    }
+                });
             }
         }
         catch (Exception ex)

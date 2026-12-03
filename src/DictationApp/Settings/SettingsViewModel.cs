@@ -138,7 +138,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     {
         FlowBarMode = s.FlowBarMode;
         HasGitHubToken = Decrypts(s.GitHubTokenProtected);
-        Autostart = RunKeyAutostart.IsEnabled() || s.Autostart;
+        Autostart = global::DictationApp.Windows.Startup.Autostart.IsEnabled() || s.Autostart;
         CheckForUpdates = s.CheckForUpdates;
         MaxDictationMinutes = s.MaxDictationMinutes;
         LanguageCodes = s.LanguageCodes ?? string.Empty;
@@ -274,7 +274,7 @@ public sealed partial class SettingsViewModel : ObservableObject
 
             try
             {
-                RunKeyAutostart.Set(Autostart, Environment.ProcessPath ?? string.Empty);
+                global::DictationApp.Windows.Startup.Autostart.Set(Autostart, Environment.ProcessPath ?? string.Empty);
             }
             catch (Exception ex)
             {
