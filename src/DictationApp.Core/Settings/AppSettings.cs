@@ -82,6 +82,13 @@ public sealed class AppSettings
     /// </summary>
     public bool KeepMicrophoneReady { get; set; } = true;
 
+    /// <summary>
+    /// Keep the microphone running (not just initialised) for an hour after each dictation and after the app starts,
+    /// so a DSP microphone has no power-up delay and the moment before the press is caught too. Shared mode: other apps
+    /// can still use the microphone, but Windows shows it as in use meanwhile. Needs <see cref="KeepMicrophoneReady"/>.
+    /// </summary>
+    public bool KeepMicrophoneListening { get; set; }
+
     public int MaxDictationMinutes { get; set; } = 20;
 
     public FlowBarMode FlowBarMode { get; set; } = FlowBarMode.Full;

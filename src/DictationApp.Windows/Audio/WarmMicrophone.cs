@@ -18,6 +18,13 @@ namespace DictationApp.Windows.Audio;
 /// After each dictation the client is stopped and reset and kept for the next one. Device changes, errors and the
 /// "Keep the microphone ready" setting drop it; <see cref="WasapiAudioCapture"/> then falls back to a cold start
 /// and a fresh client is prepared in the background.
+/// <para>
+/// With "Keep the microphone listening" on, the client is not stopped: it keeps running for <see cref="ListenFor"/>
+/// after each dictation and after the app starts (a boot counts as a use), with the last <see cref="PreRoll"/> kept in
+/// a ring buffer. A stopped client on such a microphone takes ~240 ms to start after a few seconds idle (measured:
+/// 226–253 ms, and audio before <c>Start()</c> returns is lost), which still cut off the first word. A running one
+/// starts at once, and the pre-roll catches what was said as the hotkey went down.
+/// </para>
 /// </summary>
 public sealed class WarmMicrophone : IMMNotificationClient, IHostedService, IDisposable
 {
@@ -31,6 +38,10 @@ public sealed class WarmMicrophone : IMMNotificationClient, IHostedService, IDis
     private bool _stale;
     private bool _started;
     private bool _disposed;
+    private long _listenUntil;          // Environment.TickCount64 until which the microphone keeps running; 0: not listening
+    private bool _listenSetting;
+    private int _listenFaults;          // failures while listening since the last dictation: stops retrying after a few
+    private Timer? _expiry;
 
     public WarmMicrophone(ISettingsStore settings, ILogger<WarmMicrophone> logger)
     {
@@ -38,13 +49,37 @@ public sealed class WarmMicrophone : IMMNotificationClient, IHostedService, IDis
         _logger = logger;
     }
 
+    /// <summary>How long the microphone keeps running after a use when "Keep the microphone listening" is on.</summary>
+    public static readonly TimeSpan ListenFor = TimeSpan.FromHours(1);
+
+    /// <summary>
+    /// How much audio from before the hotkey press a dictation gets while listening: about as long as pressing the
+    /// chord and its detection take, so the first syllable is caught without picking up much of what came before.
+    /// </summary>
+    public static readonly TimeSpan PreRoll = TimeSpan.FromMilliseconds(300);
+
+    private const int MaxListenFaults = 3;
+
     private bool Enabled => _settings.Current.KeepMicrophoneReady;
+
+    private bool Listening => Enabled && _settings.Current.KeepMicrophoneListening;
+
+    /// <summary>A dictation leaves the client running when it ends: the microphone keeps listening.</summary>
+    public bool KeepsListening => Listening && !_disposed;
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
         lock (_lock)
         {
             _started = true;
+            _listenSetting = _settings.Current.KeepMicrophoneListening;
+            _expiry = new Timer(OnExpiry);
+        }
+
+        if (Listening)
+        {
+            // The app starts with Windows: a boot is treated as a use, so the first dictation starts at once too.
+            RenewListening();
         }
 
         _settings.Changed += OnSettingsChanged;
@@ -81,6 +116,17 @@ public sealed class WarmMicrophone : IMMNotificationClient, IHostedService, IDis
                 return null;
             }
 
+            if (_ready.Listening)
+            {
+                if (!_ready.TryStopListeningThread(out var preRoll))
+                {
+                    _logger.LogDebug("The listening microphone did not hand over in time; opening the device afresh");
+                    return null;
+                }
+
+                _ready.PreRollAudio = preRoll;
+            }
+
             _inUse = true;
             return _ready;
         }
@@ -90,7 +136,15 @@ public sealed class WarmMicrophone : IMMNotificationClient, IHostedService, IDis
     /// Prepares a client if none is ready. Called after a dictation had to open the device itself, which also
     /// retries a preparation that failed because the device was busy or blocked at the time.
     /// </summary>
-    public void RequestPreparation() => PrepareInBackground();
+    public void RequestPreparation()
+    {
+        if (Listening)
+        {
+            RenewListening(); // a dictation on the cold path is a use too
+        }
+
+        PrepareInBackground();
+    }
 
     /// <summary>Takes the client back after a dictation; an unhealthy or outdated one is replaced in the background.</summary>
     public void Release(PreparedMicrophone microphone, bool healthy)
@@ -108,9 +162,19 @@ public sealed class WarmMicrophone : IMMNotificationClient, IHostedService, IDis
                 _stale = false;
                 microphone.Dispose();
             }
+            else
+            {
+                _listenFaults = 0;
+            }
+        }
+
+        if (Listening)
+        {
+            RenewListening();
         }
 
         PrepareInBackground();
+        StartListeningIfDue();
     }
 
     public void Dispose()
@@ -123,6 +187,8 @@ public sealed class WarmMicrophone : IMMNotificationClient, IHostedService, IDis
             }
 
             _disposed = true;
+            _expiry?.Dispose();
+            _expiry = null;
             if (!_inUse)
             {
                 _ready?.Dispose();
@@ -232,7 +298,94 @@ public sealed class WarmMicrophone : IMMNotificationClient, IHostedService, IDis
         }
 
         _logger.LogInformation("Microphone ready on {Device} ({Elapsed} ms){Fallback}", fresh.Name, Environment.TickCount64 - started, fresh.IsFallback ? "; the chosen microphone is not connected" : string.Empty);
+        StartListeningIfDue();
     }
+
+    /// <summary>Keeps the microphone running for another <see cref="ListenFor"/>: called on each use.</summary>
+    private void RenewListening()
+    {
+        lock (_lock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _listenUntil = Environment.TickCount64 + (long)ListenFor.TotalMilliseconds;
+            _expiry?.Change(ListenFor, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    /// <summary>Starts the ready client running into the pre-roll buffer, if listening is on and its hour has not run out.</summary>
+    private void StartListeningIfDue()
+    {
+        string name;
+        lock (_lock)
+        {
+            if (_disposed || _inUse || _stale || _ready is not { } ready || ready.Listening || !Listening
+                || _listenFaults >= MaxListenFaults || Environment.TickCount64 >= _listenUntil)
+            {
+                return;
+            }
+
+            try
+            {
+                ready.StartListening(PreRoll, OnListenFault);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Could not keep the microphone listening");
+                return;
+            }
+
+            name = ready.Name;
+        }
+
+        _logger.LogDebug("Microphone listening on {Device} for up to {Minutes:0} min", name, ListenFor.TotalMinutes);
+    }
+
+    /// <summary>Stops the running client (it stays initialised), so Windows no longer shows the microphone in use.</summary>
+    private void StopListening(string why)
+    {
+        lock (_lock)
+        {
+            if (_inUse || _ready is not { Running: true } ready)
+            {
+                return;
+            }
+
+            ready.StopListening();
+        }
+
+        _logger.LogInformation("Microphone stopped listening: {Reason}", why);
+    }
+
+    private void OnExpiry(object? state)
+    {
+        lock (_lock)
+        {
+            if (_inUse || Environment.TickCount64 < _listenUntil)
+            {
+                return; // in use (its release renews the hour) or renewed meanwhile
+            }
+
+            _listenUntil = 0;
+        }
+
+        StopListening("unused for " + ListenFor.TotalMinutes.ToString("0") + " min");
+    }
+
+    /// <summary>The listening client failed (sleep, device change, privacy switch): replace it, a few times at most.</summary>
+    private void OnListenFault(Exception ex) => Task.Run(() =>
+    {
+        _logger.LogDebug(ex, "The listening microphone failed");
+        lock (_lock)
+        {
+            _listenFaults++;
+        }
+
+        Invalidate("the listening microphone failed");
+    });
 
     /// <summary>Drops the prepared client (now, or when the current dictation releases it) and prepares a new one.</summary>
     private void Invalidate(string why)
@@ -261,9 +414,28 @@ public sealed class WarmMicrophone : IMMNotificationClient, IHostedService, IDis
     private void OnSettingsChanged(AppSettings settings)
     {
         PreparedMicrophone? ready;
+        bool listenTurnedOn;
         lock (_lock)
         {
             ready = _ready;
+            listenTurnedOn = settings.KeepMicrophoneListening && !_listenSetting;
+            _listenSetting = settings.KeepMicrophoneListening;
+        }
+
+        if (listenTurnedOn && settings.KeepMicrophoneReady)
+        {
+            // Turning it on counts as a use: it listens from now.
+            lock (_lock)
+            {
+                _listenFaults = 0;
+            }
+
+            RenewListening();
+            StartListeningIfDue();
+        }
+        else if (!settings.KeepMicrophoneListening)
+        {
+            StopListening("setting turned off");
         }
 
         if (!settings.KeepMicrophoneReady || (ready is not null && !string.Equals(ready.RequestedId, settings.MicrophoneDeviceId, StringComparison.Ordinal)))
@@ -356,9 +528,16 @@ public static class MicrophoneDevice
     }
 }
 
-/// <summary>An initialised, stopped WASAPI capture client (shared mode, event driven, 20 ms buffer).</summary>
+/// <summary>
+/// An initialised WASAPI capture client (shared mode, event driven, 100 ms buffer): stopped, or running into a
+/// pre-roll ring buffer while <see cref="WarmMicrophone"/> keeps it listening.
+/// </summary>
 public sealed class PreparedMicrophone : IDisposable
 {
+    private Thread? _listenThread;
+    private volatile bool _stopListenThread;
+    private PreRollBuffer _ring = new(0);
+
     private PreparedMicrophone(string? requestedId, bool isFallback, MMDevice device, AudioClient client, AudioCaptureClient captureClient, EventWaitHandle bufferReady)
     {
         RequestedId = requestedId;
@@ -396,6 +575,123 @@ public sealed class PreparedMicrophone : IDisposable
 
     public WaveFormat Format { get; }
 
+    /// <summary>The client is started: by a dictation, or listening between dictations.</summary>
+    public bool Running { get; set; }
+
+    /// <summary>Running between dictations, with a thread keeping the last moments in the pre-roll buffer.</summary>
+    public bool Listening => _listenThread is not null;
+
+    /// <summary>
+    /// Audio (in <see cref="Format"/>) from just before the dictation took the client, for the capture to send first;
+    /// null when the client was not listening. The capture takes it.
+    /// </summary>
+    public byte[]? PreRollAudio { get; set; }
+
+    /// <summary>Starts the client if needed and keeps reading it, holding the last <paramref name="preRoll"/> of audio.</summary>
+    internal void StartListening(TimeSpan preRoll, Action<Exception> faulted)
+    {
+        var bytes = (int)(Format.AverageBytesPerSecond * preRoll.TotalSeconds);
+        _ring = new PreRollBuffer(Math.Max(Format.BlockAlign, bytes - bytes % Format.BlockAlign));
+        if (!Running)
+        {
+            Client.Start();
+            Running = true;
+        }
+
+        _stopListenThread = false;
+        _listenThread = new Thread(() => ListenLoop(faulted)) { IsBackground = true, Priority = ThreadPriority.AboveNormal, Name = "mic-listen" };
+        _listenThread.Start();
+    }
+
+    /// <summary>
+    /// Stops the listening thread, leaving the client running and anything not yet read in its buffer for the capture
+    /// that takes over. False if the thread did not stop in time (it is left to stop by itself).
+    /// </summary>
+    internal bool TryStopListeningThread(out byte[] preRoll)
+    {
+        preRoll = [];
+        if (_listenThread is not { } thread)
+        {
+            return true;
+        }
+
+        _stopListenThread = true;
+        BufferReady.Set();
+        if (thread != Thread.CurrentThread && !thread.Join(1000))
+        {
+            return false;
+        }
+
+        _listenThread = null;
+        preRoll = _ring.ToArray();
+        return true;
+    }
+
+    /// <summary>Stops the listening thread and the client; the client stays initialised for the next dictation.</summary>
+    internal void StopListening()
+    {
+        TryStopListeningThread(out _);
+        try
+        {
+            Client.Stop();
+            Client.Reset();
+        }
+        catch (Exception)
+        {
+            // Already stopped or the device is gone: the next start reports it.
+        }
+
+        Running = false;
+    }
+
+    private void ListenLoop(Action<Exception> faulted)
+    {
+        var bytesPerFrame = Format.BlockAlign;
+        var scratch = new byte[Math.Max(bytesPerFrame, Format.AverageBytesPerSecond / 5)];
+        try
+        {
+            while (true)
+            {
+                BufferReady.WaitOne(100);
+                if (_stopListenThread)
+                {
+                    return; // what is still in the client's buffer is the capture's to read
+                }
+
+                var packet = CaptureClient.GetNextPacketSize();
+                while (packet != 0)
+                {
+                    var data = CaptureClient.GetBuffer(out var frames, out var flags);
+                    var bytes = frames * bytesPerFrame;
+                    if (scratch.Length < bytes)
+                    {
+                        scratch = new byte[bytes];
+                    }
+
+                    if ((flags & AudioClientBufferFlags.Silent) != 0)
+                    {
+                        Array.Clear(scratch, 0, bytes);
+                    }
+                    else
+                    {
+                        System.Runtime.InteropServices.Marshal.Copy(data, scratch, 0, bytes);
+                    }
+
+                    CaptureClient.ReleaseBuffer(frames);
+                    _ring.Add(scratch, bytes);
+                    packet = CaptureClient.GetNextPacketSize();
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            if (!_stopListenThread)
+            {
+                faulted(ex);
+            }
+        }
+    }
+
     /// <summary>Opens and initialises the device: the slow part (0.4–1 s on DSP microphones), done while idle.</summary>
     public static PreparedMicrophone Create(string? requestedId)
     {
@@ -406,7 +702,9 @@ public sealed class PreparedMicrophone : IDisposable
         try
         {
             client = device.AudioClient;
-            client.Initialize(AudioClientShareMode.Shared, AudioClientStreamFlags.EventCallback, 200_000, 0, client.MixFormat, Guid.Empty);
+            // 100 ms of buffer: slack while the listening thread hands the running client to a dictation. In event-driven
+            // shared mode the buffer size does not delay the audio; the events still come every engine period.
+            client.Initialize(AudioClientShareMode.Shared, AudioClientStreamFlags.EventCallback, 1_000_000, 0, client.MixFormat, Guid.Empty);
             bufferReady = new EventWaitHandle(false, EventResetMode.AutoReset);
             client.SetEventHandle(bufferReady.SafeWaitHandle.DangerousGetHandle());
             return new PreparedMicrophone(requestedId, fallback, device, client, client.AudioCaptureClient, bufferReady);
@@ -422,6 +720,7 @@ public sealed class PreparedMicrophone : IDisposable
 
     public void Dispose()
     {
+        TryStopListeningThread(out _);
         try
         {
             Client.Stop();
@@ -434,5 +733,47 @@ public sealed class PreparedMicrophone : IDisposable
         Client.Dispose();
         BufferReady.Dispose();
         Device.Dispose();
+    }
+}
+
+/// <summary>A ring buffer holding the newest bytes written to it, oldest first when read. Not thread-safe.</summary>
+internal sealed class PreRollBuffer(int capacity)
+{
+    private readonly byte[] _ring = new byte[capacity];
+    private int _end;
+    private bool _full;
+
+    public void Add(byte[] source, int count)
+    {
+        if (_ring.Length == 0)
+        {
+            return;
+        }
+
+        for (var i = Math.Max(0, count - _ring.Length); i < count;)
+        {
+            var n = Math.Min(count - i, _ring.Length - _end);
+            Buffer.BlockCopy(source, i, _ring, _end, n);
+            i += n;
+            _end += n;
+            if (_end == _ring.Length)
+            {
+                _end = 0;
+                _full = true;
+            }
+        }
+    }
+
+    public byte[] ToArray()
+    {
+        if (!_full)
+        {
+            return _ring[.._end];
+        }
+
+        var result = new byte[_ring.Length];
+        Buffer.BlockCopy(_ring, _end, result, 0, _ring.Length - _end);
+        Buffer.BlockCopy(_ring, 0, result, _ring.Length - _end, _end);
+        return result;
     }
 }
