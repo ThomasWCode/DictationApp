@@ -53,6 +53,9 @@ public sealed class DictationOrchestrator : BackgroundService
 
     public static readonly TimeSpan ReconnectMaxDelay = TimeSpan.FromSeconds(4);
 
+    /// <summary>Audio a connection may still have to process when the dictation finishes without the summary being checked.</summary>
+    public const long BacklogToleranceMs = 1500;
+
     /// <summary>The most audio kept for sending again after a reconnection (about 9.6 MB).</summary>
     public static readonly TimeSpan MaxKeptAudio = TimeSpan.FromMinutes(5);
 
@@ -242,7 +245,7 @@ public sealed class DictationOrchestrator : BackgroundService
             if (transcript.Termination is null)
             {
                 _logger.LogWarning("Retry of record {Id} ended without a Termination summary; keeping the earlier transcript", recordId);
-                record.FailureReason = "retry: the transcription did not finish";
+                record.FailureReason = (automatic ? OfflineReason : string.Empty) + "retry: the transcription did not finish";
                 await _history.UpdateAsync(record, token).ConfigureAwait(false);
                 if (!automatic)
                 {
@@ -328,7 +331,7 @@ public sealed class DictationOrchestrator : BackgroundService
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogError(ex, "Retry of record {Id} failed", recordId);
-            record.FailureReason = "retry: " + ex.Message;
+            record.FailureReason = (automatic ? OfflineReason : string.Empty) + "retry: " + ex.Message;
             await _history.UpdateAsync(record, CancellationToken.None).ConfigureAwait(false);
             if (!automatic)
             {
@@ -641,6 +644,8 @@ public sealed class DictationOrchestrator : BackgroundService
         IAudioCapture? capture = null;
         IAudioSink? sink = null;
         var record = new DictationRecord { CreatedAt = session.StartedAt, UpdatedAt = session.StartedAt, Status = RecordStatus.Pending };
+        using var streamCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Task<StreamEnd>? stream = null;
         try
         {
             // The press is answered before anything that can fail: the hotkey service takes an Idle for this dictation's
@@ -687,8 +692,7 @@ public sealed class DictationOrchestrator : BackgroundService
             // 2. The stream to AssemblyAI: it connects (its ~0.8 s TLS and session setup overlaps the window lookup below)
             // and reconnects whenever the connection cannot be made or drops, while the microphone keeps recording. A
             // network problem never ends the recording; it is told when the user finishes (see StreamAsync).
-            using var streamCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            var stream = StreamAsync(session, settings, streamCts.Token);
+            stream = StreamAsync(session, settings, streamCts.Token);
 
             // 3. Where the user is: target window, editability, browser URL and app rule (tone and level). The lookup can
             // be slow (an app that answers UI Automation late), so a release, a discard or a fault meanwhile stops the
@@ -811,7 +815,8 @@ public sealed class DictationOrchestrator : BackgroundService
             // whole handshake is waited for as before, so a tail still on its way is not lost.
             var turnsClosed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var handshake = transcriber.ShutdownAsync(HandshakeCap, ct, () => turnsClosed.TrySetResult());
-            var early = await Task.WhenAny(turnsClosed.Task, handshake).ConfigureAwait(false) == turnsClosed.Task;
+            // Not with a backlog: its summary must be read before the transcript can be trusted (see below).
+            var early = streamEnd.BacklogMs <= BacklogToleranceMs && await Task.WhenAny(turnsClosed.Task, handshake).ConfigureAwait(false) == turnsClosed.Task;
             TerminationMessage? termination = null;
             if (early)
             {
@@ -843,6 +848,15 @@ public sealed class DictationOrchestrator : BackgroundService
 
             // Audio sent again after a long outage could not all be kept: words may be missing, so the whole recording is
             // transcribed again instead.
+            // A connection that came back late was sent the outage's audio at network speed, faster than the server works
+            // through it: unless its summary shows all of that audio processed, the end of the transcript may be missing.
+            if (streamEnd.BacklogMs > BacklogToleranceMs
+                && (termination is null || (long)(termination.AudioDurationSeconds * 1000) + BacklogToleranceMs < streamEnd.SegmentAudioMs))
+            {
+                await SaveForRetryAsync(session, record, capture, sink, new IOException("The transcriber could not catch up with the audio sent after the connection came back")).ConfigureAwait(false);
+                return;
+            }
+
             if (session.LostAudio)
             {
                 await SaveForRetryAsync(session, record, capture, sink, new IOException("The connection was down too long to send the recording again")).ConfigureAwait(false);
@@ -996,6 +1010,13 @@ public sealed class DictationOrchestrator : BackgroundService
         {
             try
             {
+                // A stream still reconnecting must not go on (and upload a discarded recording) after the session.
+                streamCts.Cancel();
+                if (stream is not null)
+                {
+                    await stream.ContinueWith(_ => { }, TaskScheduler.Default).ConfigureAwait(false);
+                }
+
                 capture?.Dispose();
                 sink?.Dispose();
                 if (session.Transcriber is { } current)
@@ -1027,7 +1048,9 @@ public sealed class DictationOrchestrator : BackgroundService
     }
 
     /// <summary>How <see cref="StreamAsync"/> ended: every frame sent on <see cref="Transcriber"/> (whose fault may still come), or no connection in time.</summary>
-    private sealed record StreamEnd(IStreamingTranscriber? Transcriber, TaskCompletionSource<Exception>? Fault, Exception? Error);
+    /// <remarks><see cref="SegmentAudioMs"/>: the audio this connection was sent; <see cref="BacklogMs"/>: how much of it the
+    /// server had not yet been able to process when the last frame went out (it keeps up with about 1.25x real time).</remarks>
+    private sealed record StreamEnd(IStreamingTranscriber? Transcriber, TaskCompletionSource<Exception>? Fault, Exception? Error, long SegmentAudioMs = 0, long BacklogMs = 0);
 
     /// <summary>
     /// Streams the recording to AssemblyAI for as long as it lasts, reconnecting whenever the connection cannot be made or
@@ -1044,6 +1067,9 @@ public sealed class DictationOrchestrator : BackgroundService
         while (true)
         {
             ct.ThrowIfCancellationRequested();
+
+            // While no connection takes the frames, they go into the bounded buffer, not an unbounded queue.
+            session.DrainToKept();
             var budget = session.ReconnectBudget(_time.GetUtcNow());
             if (budget is { } b && b <= TimeSpan.Zero)
             {
@@ -1126,7 +1152,7 @@ public sealed class DictationOrchestrator : BackgroundService
                 continue;
             }
 
-            Volatile.Write(ref segmentStartMs[0], session.StartSegment());
+            Volatile.Write(ref segmentStartMs[0], session.StartSegment(_time.GetUtcNow()));
             if (session.Connections == 1)
             {
                 session.Mark("begin");
@@ -1154,7 +1180,7 @@ public sealed class DictationOrchestrator : BackgroundService
             backoff = ReconnectFirstDelay;
             if (await SendAllAsync(session, t, fault, ct).ConfigureAwait(false))
             {
-                return new StreamEnd(t, fault, null);
+                return new StreamEnd(t, fault, null, session.AudioSentSinceSegmentMs(), session.BacklogMs(_time.GetUtcNow()));
             }
 
             lastError = await fault.Task.ConfigureAwait(false);
@@ -1196,12 +1222,12 @@ public sealed class DictationOrchestrator : BackgroundService
 
                 while (reader.TryRead(out var frame))
                 {
+                    session.Keep(frame); // first: a frame taken from the queue must not be lost to a fault
                     if (fault.Task.IsCompleted)
                     {
                         return false;
                     }
 
-                    session.Keep(frame);
                     await t.SendAudioAsync(frame.Pcm16, ct).ConfigureAwait(false);
                 }
             }
@@ -1948,6 +1974,8 @@ public sealed class DictationOrchestrator : BackgroundService
         private bool _keptOverflowed;
         private DateTimeOffset? _recordingEndedAt;
         private TimeSpan _grace = ReleaseReconnectGrace;
+        private DateTimeOffset _segmentConnectedAt;
+        private long _segmentStartMs;
 
         public DateTimeOffset StartedAt { get; } = startedAt;
 
@@ -2129,7 +2157,7 @@ public sealed class DictationOrchestrator : BackgroundService
         /// A connection was made: returns where its audio starts in the recording. A reconnection sends the kept frames
         /// again, so the transcript drops its open turn (heard again) and numbers the new session's turns after the closed ones.
         /// </summary>
-        public long StartSegment()
+        public long StartSegment(DateTimeOffset now)
         {
             lock (_kept)
             {
@@ -2137,13 +2165,44 @@ public sealed class DictationOrchestrator : BackgroundService
                 if (Connections > 1)
                 {
                     Assembler.StartSegment();
-                    if (_keptOverflowed)
-                    {
-                        LostAudio = true;
-                    }
                 }
 
-                return _kept.First?.Value.StartMs ?? _sentBytes * 1000 / BytesPerSecond;
+                // Audio dropped from the buffer (an outage longer than it holds) never reaches this connection.
+                if (_keptOverflowed)
+                {
+                    LostAudio = true;
+                }
+
+                _segmentConnectedAt = now;
+                _segmentStartMs = _kept.First?.Value.StartMs ?? _sentBytes * 1000 / BytesPerSecond;
+                return _segmentStartMs;
+            }
+        }
+
+        /// <summary>Frames waiting in the queue go into the bounded buffer (while no connection is taking them).</summary>
+        public void DrainToKept()
+        {
+            while (Frames.Reader.TryRead(out var frame))
+            {
+                Keep(frame);
+            }
+        }
+
+        /// <summary>The audio the current connection has been sent.</summary>
+        public long AudioSentSinceSegmentMs()
+        {
+            lock (_kept)
+            {
+                return _sentBytes * 1000 / BytesPerSecond - _segmentStartMs;
+            }
+        }
+
+        /// <summary>What the current connection was sent beyond what the server can have processed by <paramref name="now"/> (about 1.25x real time).</summary>
+        public long BacklogMs(DateTimeOffset now)
+        {
+            lock (_kept)
+            {
+                return Math.Max(0, AudioSentSinceSegmentMs() - (long)(1.25 * (now - _segmentConnectedAt).TotalMilliseconds));
             }
         }
 
