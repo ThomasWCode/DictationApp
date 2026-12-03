@@ -32,8 +32,11 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<ITextPostProcessor, PostProcessorRouter>();
         services.TryAddSingleton<DictationStatusHub>();
         services.TryAddSingleton<InsertionTextFormatter>();
+        services.TryAddSingleton<RetryQueue>();
+        services.TryAddSingleton<IRetryScheduler>(sp => sp.GetRequiredService<RetryQueue>());
         services.TryAddSingleton<DictationOrchestrator>();
         services.AddHostedService(sp => sp.GetRequiredService<DictationOrchestrator>());
+        services.AddHostedService<AutoRetryService>();
         services.AddHttpClient(LlmPostProcessor.HttpClientName, client =>
         {
             // The SDK sets the address from Settings; the long timeout is a backstop, as the budget cancels each attempt.

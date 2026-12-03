@@ -12,7 +12,8 @@ public sealed record DictationStatus(
     string? Badge,
     DateTimeOffset? StartedAt,
     string? AppName,
-    bool HotkeyEnabled)
+    bool HotkeyEnabled,
+    bool StreamOffline = false)
 {
     public static DictationStatus Idle { get; } = new(DictationState.Idle, string.Empty, 0f, Tone.Neutral, CleanupLevel.Light, null, null, null, true);
 

@@ -4,6 +4,18 @@ namespace DictationApp.Core.Tests;
 
 public class TranscriptAssemblerTests
 {
+    [Fact]
+    public void A_new_segment_drops_the_open_turn_and_numbers_its_turns_after_the_closed_ones()
+    {
+        var a = new TranscriptAssembler();
+        a.Ingest(new TurnMessage { TurnOrder = 0, Transcript = "Hello.", Utterance = "Hello.", EndOfTurn = true, TurnIsFormatted = true });
+        a.Ingest(new TurnMessage { TurnOrder = 1, Transcript = "wor", Utterance = "wor" });
+        a.StartSegment();
+        // The reconnected session numbers from 0 again; its turns follow the closed ones.
+        a.Ingest(new TurnMessage { TurnOrder = 0, Transcript = "World.", Utterance = "World.", EndOfTurn = true, TurnIsFormatted = true });
+        Assert.Equal("Hello. World.", a.FinalText);
+    }
+
     private static TurnMessage Turn(int order, string text, bool end, bool formatted = false, string? utterance = null) =>
         new() { Type = "Turn", TurnOrder = order, Transcript = text, Utterance = utterance ?? text, EndOfTurn = end, TurnIsFormatted = formatted };
 

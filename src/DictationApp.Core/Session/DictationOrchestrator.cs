@@ -39,6 +39,20 @@ public sealed class DictationOrchestrator : BackgroundService
     /// <summary>Failure reason of a dictation that was still running when the app closed.</summary>
     public const string InterruptedReason = "Interrupted: DictationApp was closed during the dictation";
 
+    /// <summary>Failure reason of a dictation saved for a retry because the network let it down.</summary>
+    public const string OfflineReason = "Offline: ";
+
+    /// <summary>After the user finishes, how long a stream that is down may take to come back before the dictation is saved for a retry.</summary>
+    public static readonly TimeSpan ReleaseReconnectGrace = TimeSpan.FromSeconds(3);
+
+    /// <summary>Reconnection delays: from this, doubling up to <see cref="ReconnectMaxDelay"/>.</summary>
+    public static readonly TimeSpan ReconnectFirstDelay = TimeSpan.FromMilliseconds(500);
+
+    public static readonly TimeSpan ReconnectMaxDelay = TimeSpan.FromSeconds(4);
+
+    /// <summary>The most audio kept for sending again after a reconnection (about 9.6 MB).</summary>
+    public static readonly TimeSpan MaxKeptAudio = TimeSpan.FromMinutes(5);
+
     /// <summary>
     /// Silence before AssemblyAI may end a turn at terminal punctuation. Its default (100 ms) suits voice agents:
     /// a pause to think mid-sentence became a full stop and a new capitalised sentence. Dictation needs no early
@@ -82,6 +96,12 @@ public sealed class DictationOrchestrator : BackgroundService
     private long _retryRecordId;
     private DictationSession? _session;
     private Task? _sessionTask;
+    private readonly IRetryScheduler _retries;
+    private readonly TimeSpan _connectTimeout;
+    private readonly TimeSpan _releaseGrace;
+
+    // Until when new streaming connections are refused, as if offline (SimulateNetworkOutage).
+    private DateTimeOffset _simulatedOutageUntil;
 
     public DictationOrchestrator(
         IHotkeyService hotkeys,
@@ -100,8 +120,14 @@ public sealed class DictationOrchestrator : BackgroundService
         AppPaths paths,
         ILogger<DictationOrchestrator> logger,
         TimeProvider? time = null,
-        DictationStateMachine? machine = null)
+        DictationStateMachine? machine = null,
+        IRetryScheduler? retries = null,
+        TimeSpan? connectTimeout = null,
+        TimeSpan? releaseGrace = null)
     {
+        _retries = retries ?? new RetryQueue();
+        _connectTimeout = connectTimeout ?? ConnectTimeout;
+        _releaseGrace = releaseGrace ?? ReleaseReconnectGrace;
         _hotkeys = hotkeys;
         _captures = captures;
         _sinks = sinks;
@@ -148,13 +174,20 @@ public sealed class DictationOrchestrator : BackgroundService
     /// ended without its Termination summary may be missing its end, so it counts as failed: the record keeps its
     /// earlier words and stays retryable.
     /// </summary>
-    public async Task<bool> RetryAsync(long recordId, CancellationToken ct)
+    public async Task<bool> RetryAsync(long recordId, CancellationToken ct) =>
+        await RetryRecordAsync(recordId, automatic: false, ct).ConfigureAwait(false) == RetryResult.Done;
+
+    private async Task<RetryResult> RetryRecordAsync(long recordId, bool automatic, CancellationToken ct)
     {
         var record = await _history.GetAsync(recordId, ct).ConfigureAwait(false);
         if (record is null || string.IsNullOrEmpty(record.AudioPath) || !File.Exists(record.AudioPath))
         {
-            _notifier.Toast("Retry", "No audio is stored for this dictation.", ToastKind.Warning);
-            return false;
+            if (!automatic)
+            {
+                _notifier.Toast("Retry", "No audio is stored for this dictation.", ToastKind.Warning);
+            }
+
+            return RetryResult.GiveUp;
         }
 
         using var retryCancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -181,8 +214,12 @@ public sealed class DictationOrchestrator : BackgroundService
 
         if (busy is not null)
         {
-            _notifier.Toast("Retry", busy, ToastKind.Warning);
-            return false;
+            if (!automatic)
+            {
+                _notifier.Toast("Retry", busy, ToastKind.Warning);
+            }
+
+            return RetryResult.TryLater;
         }
 
         var token = retryCancel.Token;
@@ -197,16 +234,20 @@ public sealed class DictationOrchestrator : BackgroundService
                 _logger.LogWarning("Retry of record {Id} ended without a Termination summary; keeping the earlier transcript", recordId);
                 record.FailureReason = "retry: the transcription did not finish";
                 await _history.UpdateAsync(record, token).ConfigureAwait(false);
-                _notifier.Toast("Retry failed", "The transcription did not finish. The recording is kept; try Retry again.", ToastKind.Warning);
-                return false;
+                if (!automatic)
+                {
+                    _notifier.Toast("Retry failed", "The transcription did not finish. The recording is kept; try Retry again.", ToastKind.Warning);
+                }
+
+                return RetryResult.TryLater;
             }
 
             if (string.IsNullOrWhiteSpace(transcript.Text))
             {
                 record.FailureReason = "retry: nothing heard";
                 await _history.UpdateAsync(record, token).ConfigureAwait(false);
-                _notifier.Toast("Retry", "Nothing was heard in the recording.", ToastKind.Warning);
-                return false;
+                _notifier.Toast(automatic ? "Saved dictation" : "Retry", "Nothing was heard in the recording.", ToastKind.Warning);
+                return RetryResult.GiveUp;
             }
 
             var request = new PostProcessRequest(record.Level, record.Tone, KeytermsSelector.Select(settings.Dictionary), record.ProcessName ?? string.Empty, record.Url, null, PauseMarkedTranscript: transcript.PauseMarkedText);
@@ -230,22 +271,55 @@ public sealed class DictationOrchestrator : BackgroundService
             record.FailureReason = result.Applied ? null : result.FailureReason;
             record.UpdatedAt = _time.GetUtcNow();
             record.CostEstimate += CostEstimator.LlmCost(result.Model, result.PromptTokens, result.CompletionTokens);
+            // The recording was kept only so it could be transcribed: with "Store audio" off it goes now that it has been.
+            var audio = record.AudioPath;
+            var dropAudio = !settings.StoreAudio;
+            if (dropAudio)
+            {
+                record.AudioPath = null;
+            }
+
             await _history.UpdateAsync(record, token).ConfigureAwait(false);
-            _notifier.Toast("Retry complete", "Text copied to the clipboard.", ToastKind.Success);
-            return true;
+            if (dropAudio)
+            {
+                try
+                {
+                    File.Delete(audio);
+                }
+                catch (IOException)
+                {
+                    // The orphan sweep takes it later.
+                }
+            }
+
+            if (automatic)
+            {
+                _notifier.Toast("Saved dictation transcribed", "The dictation recorded while offline is on the clipboard.", ToastKind.Success);
+            }
+            else
+            {
+                _notifier.Toast("Retry complete", "Text copied to the clipboard.", ToastKind.Success);
+            }
+
+            return RetryResult.Done;
         }
         catch (OperationCanceledException) when (retryCancel.IsCancellationRequested && !ct.IsCancellationRequested)
         {
             _logger.LogInformation("Retry of record {Id} stopped: the dictation is being deleted", recordId);
-            return false;
+            return RetryResult.GiveUp;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogError(ex, "Retry of record {Id} failed", recordId);
             record.FailureReason = "retry: " + ex.Message;
             await _history.UpdateAsync(record, CancellationToken.None).ConfigureAwait(false);
-            _notifier.Toast("Retry failed", ex.Message, ToastKind.Error);
-            return false;
+            if (!automatic)
+            {
+                _notifier.Toast("Retry failed", ex.Message, ToastKind.Error);
+            }
+
+            var network = ex is System.Net.WebSockets.WebSocketException or TimeoutException or System.Net.Http.HttpRequestException or System.Net.Sockets.SocketException or IOException || ex.InnerException is System.Net.Sockets.SocketException;
+            return network ? RetryResult.TryLater : RetryResult.GiveUp;
         }
         finally
         {
@@ -549,8 +623,6 @@ public sealed class DictationOrchestrator : BackgroundService
         var settings = _settings.Current;
         IAudioCapture? capture = null;
         IAudioSink? sink = null;
-        IStreamingTranscriber? transcriber = null;
-        Task? sender = null;
         var record = new DictationRecord { CreatedAt = session.StartedAt, UpdatedAt = session.StartedAt, Status = RecordStatus.Pending };
         try
         {
@@ -562,11 +634,10 @@ public sealed class DictationOrchestrator : BackgroundService
             PublishSession(session, DictationState.Arming, "Listening");
 
             // 1. Microphone first: anything said before it starts is lost. Frames buffer in the channel until the
-            // socket is ready, and nothing here moves focus, so the window lookup below still sees the target.
-            if (settings.StoreAudio)
-            {
-                sink = _sinks.Create(_paths.NewAudioPath(session.StartedAt));
-            }
+            // socket is ready, and nothing here moves focus, so the window lookup below still sees the target. The
+            // recording is always written to a file, whatever the network does: with "Store audio" off it is deleted once
+            // the dictation is safely in, and kept until then so a dictation the network let down can be transcribed again.
+            sink = _sinks.Create(_paths.NewAudioPath(session.StartedAt));
 
             capture = session.SimulatedWavPath is null
                 ? _captures.CreateMicrophone(settings.MicrophoneDeviceId)
@@ -576,10 +647,11 @@ public sealed class DictationOrchestrator : BackgroundService
                 capture.Completed += () => session.Release();
             }
 
+            var activeSink = sink;
             capture.FrameCaptured += frame =>
             {
                 var copy = new AudioFrame(frame.Pcm16.ToArray(), frame.Peak, frame.Position);
-                sink?.Write(copy.Pcm16.Span);
+                activeSink.Write(copy.Pcm16.Span);
                 session.Frames.Writer.TryWrite(copy);
                 session.OnFrame(copy);
                 if (Publishes(session))
@@ -591,20 +663,11 @@ public sealed class DictationOrchestrator : BackgroundService
             capture.Start();
             session.Mark("mic");
 
-            // 2. Socket: its ~0.8 s TLS and session setup overlaps the window lookup below.
-            transcriber = _transcribers.Create();
-            session.AttachTranscriber(transcriber);
-            transcriber.TurnReceived += turn =>
-            {
-                if (session.Assembler.Ingest(turn) && Publishes(session))
-                {
-                    _hub.Update(s => s with { LiveText = session.Assembler.LiveText });
-                }
-            };
-            transcriber.Faulted += session.Fault;
-            using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            connectCts.CancelAfter(ConnectTimeout);
-            var connectTask = transcriber.ConnectAsync(BuildSessionOptions(settings), connectCts.Token);
+            // 2. The stream to AssemblyAI: it connects (its ~0.8 s TLS and session setup overlaps the window lookup below)
+            // and reconnects whenever the connection cannot be made or drops, while the microphone keeps recording. A
+            // network problem never ends the recording; it is told when the user finishes (see StreamAsync).
+            using var streamCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var stream = StreamAsync(session, settings, streamCts.Token);
 
             // 3. Where the user is: target window, editability, browser URL and app rule (tone and level). The lookup can
             // be slow (an app that answers UI Automation late), so a release, a discard or a fault meanwhile stops the
@@ -651,149 +714,115 @@ public sealed class DictationOrchestrator : BackgroundService
             record.WindowTitle = session.Context.WindowTitle;
             record.Url = session.Context.Url;
             _logger.LogInformation("Dictation started in {Process} ({Title}) rule={Rule} editable={Editable}/{Reason} elevated={Elevated}", session.Context.ProcessName, session.Context.WindowTitle, session.Rule.MatchedBy, session.Context.IsEditable, session.Context.EditableReason, session.Context.IsElevated);
-            PublishSession(session, DictationState.Arming, "Listening");
+            // The stream may have connected during the lookup: the bar shows what the state is now.
+            PublishSession(session, _machine.State, _machine.State == DictationState.Arming ? "Listening" : null);
             var silentMicTask = WatchForSilentMicrophoneAsync(session, ct);
 
-            var first = await Task.WhenAny(connectTask, session.Released, session.Escaped, session.Faulted).ConfigureAwait(false);
+            // 4. Recording, until the user finishes or discards it, the cap, a microphone fault or the app closing.
+            using var capCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var capTask = Task.Delay(settings.MaxDictationDuration, _time, capCts.Token);
+            var end = await Task.WhenAny(session.Released, session.Escaped, session.Faulted, capTask).ConfigureAwait(false);
+            capCts.Cancel();
+            session.Mark("release");
 
             // A discard wins over a release that arrived with it (Escape, then letting go, during a slow start).
             if (session.Escaped.IsCompleted)
             {
-                await DiscardAsync(session, capture, sink, transcriber, "Discarded").ConfigureAwait(false);
+                await DiscardAsync(session, capture, sink, session.Transcriber, "Discarded").ConfigureAwait(false);
                 return;
             }
 
+            // The cap task is linked to the app's token, so closing the app lands here too: not the time limit.
             ct.ThrowIfCancellationRequested(); // the app is closing: kept as an interrupted dictation below
-            if (first == session.Faulted)
+            if (end == session.Faulted)
             {
-                await FailAsync(session, record, capture, sink, transcriber, session.Faulted.Result, ct).ConfigureAwait(false);
+                await FailAsync(session, record, capture, sink, session.Transcriber, session.Faulted.Result, ct).ConfigureAwait(false);
                 return;
             }
 
-            if (first == session.Released)
+            if (end == capTask)
             {
-                if (session.ReleasedAsTap)
-                {
-                    _machine.Fire(DictationTrigger.Tap);
-                    _logger.LogInformation("Short tap: cancelled before the streaming session began");
-                    await DiscardAsync(session, capture, sink, transcriber, null).ConfigureAwait(false);
-                    return;
-                }
+                _machine.Fire(DictationTrigger.CapReached);
+                _notifier.Toast("Dictation limit", $"Stopped after {settings.MaxDictationMinutes} minutes.", ToastKind.Info);
+            }
+            else if (session.ReleasedAsTap)
+            {
+                // A lone tap cancels, before or after the streaming session began.
+                _machine.Fire(DictationTrigger.Tap);
+                _logger.LogInformation("Short tap: cancelled the dictation");
+                await DiscardAsync(session, capture, sink, session.Transcriber, null).ConfigureAwait(false);
+                return;
+            }
 
-                // Released after a real hold but before Begin. The release ends the recording: stop the microphone now
-                // (its last partial frame is delivered by Stop), then give the connection its remaining budget and
-                // send what was recorded. Nothing said after the release is recorded or uploaded.
-                session.Mark("release");
+            // Released (or capped before the stream ever connected): the dictation finishes.
+            if (_machine.State is DictationState.Arming or DictationState.Recording)
+            {
                 _machine.Fire(DictationTrigger.ChordUp);
-                capture.Stop();
-                session.Frames.Writer.TryComplete();
-                PublishSession(session, DictationState.Finalising, "Connecting");
-                try
-                {
-                    await connectTask.ConfigureAwait(false);
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException || connectCts.IsCancellationRequested)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    _machine.Fire(DictationTrigger.Failed);
-                    await FailAsync(session, record, capture, sink, transcriber, ex is OperationCanceledException ? new TimeoutException("Connection timed out") : ex, ct).ConfigureAwait(false);
-                    return;
-                }
-
-                session.Mark("begin");
-                await SendFramesAsync(session.Frames.Reader, transcriber, ct).ConfigureAwait(false);
-            }
-            else
-            {
-                // Begin arrived while the chord is still held.
-                try
-                {
-                    await connectTask.ConfigureAwait(false);
-                }
-                catch (Exception ex)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    _machine.Fire(ex is OperationCanceledException ? DictationTrigger.ConnectTimeout : DictationTrigger.SocketFault);
-                    await FailAsync(session, record, capture, sink, transcriber, ex is OperationCanceledException ? new TimeoutException("Connection timed out") : ex, ct).ConfigureAwait(false);
-                    return;
-                }
-
-                _machine.Fire(DictationTrigger.BeginReceived);
-                session.Mark("begin");
-                _logger.LogInformation("Connect latency {Latency} ms", transcriber.ConnectLatency?.TotalMilliseconds ?? -1);
-                PublishSession(session, DictationState.Recording, null);
-                sender = SendFramesAsync(session.Frames.Reader, transcriber, ct);
-
-                using var capCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                var capTask = Task.Delay(settings.MaxDictationDuration, _time, capCts.Token);
-                var end = await Task.WhenAny(session.Released, session.Escaped, session.Faulted, capTask).ConfigureAwait(false);
-                capCts.Cancel();
-                session.Mark("release");
-                if (session.Escaped.IsCompleted)
-                {
-                    await DiscardAsync(session, capture, sink, transcriber, "Discarded").ConfigureAwait(false);
-                    return;
-                }
-
-                // The cap task is linked to the app's token, so closing the app lands here too: not the time limit.
-                ct.ThrowIfCancellationRequested();
-                if (end == session.Faulted)
-                {
-                    _machine.Fire(DictationTrigger.SocketFault);
-                    await FailAsync(session, record, capture, sink, transcriber, session.Faulted.Result, ct).ConfigureAwait(false);
-                    return;
-                }
-
-                if (end == capTask)
-                {
-                    _machine.Fire(DictationTrigger.CapReached);
-                    _notifier.Toast("Dictation limit", $"Stopped after {settings.MaxDictationMinutes} minutes.", ToastKind.Info);
-                }
-                else if (session.ReleasedAsTap)
-                {
-                    // The streaming session began before a lone tap was reported: still a tap, still cancelled.
-                    _machine.Fire(DictationTrigger.Tap);
-                    _logger.LogInformation("Short tap: cancelled just after the streaming session began");
-                    await DiscardAsync(session, capture, sink, transcriber, null).ConfigureAwait(false);
-                    return;
-                }
-                else
-                {
-                    _machine.Fire(DictationTrigger.ChordUp);
-                }
-
-                capture.Stop();
-                session.Frames.Writer.TryComplete();
-                try
-                {
-                    await sender.WaitAsync(TimeSpan.FromSeconds(1.5), _time, ct).ConfigureAwait(false);
-                }
-                catch (TimeoutException)
-                {
-                    _logger.LogWarning("Audio tail did not drain within budget");
-                }
             }
 
-            // 4. Finalising: graceful handshake bounded by the hard cap.
+            // 5. Finalising. The release ends the recording: stop the microphone now (its last partial frame is
+            // delivered by Stop). Nothing said after the release is recorded; the stream sends what is left, reconnecting
+            // for a short while if it is down.
             PublishSession(session, DictationState.Finalising, "Finishing");
-            var termination = await transcriber.ShutdownAsync(HandshakeCap, ct).ConfigureAwait(false);
+            capture.Stop();
+            session.Frames.Writer.TryComplete();
+            session.EndRecording(_time.GetUtcNow(), _releaseGrace);
+            StreamEnd streamEnd;
+            try
+            {
+                streamEnd = await stream.WaitAsync(_releaseGrace + _connectTimeout + TimeSpan.FromSeconds(1.5), _time, ct).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                streamCts.Cancel();
+                streamEnd = new StreamEnd(null, null, new TimeoutException("The connection did not come back"));
+            }
+
+            ct.ThrowIfCancellationRequested();
+            if (streamEnd.Transcriber is not { } transcriber)
+            {
+                await SaveForRetryAsync(session, record, capture, sink, streamEnd.Error ?? new TimeoutException("No connection")).ConfigureAwait(false);
+                return;
+            }
+
+            TerminationMessage? termination;
+            try
+            {
+                termination = await transcriber.ShutdownAsync(HandshakeCap, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is System.Net.WebSockets.WebSocketException or IOException or System.Net.Http.HttpRequestException)
+            {
+                await SaveForRetryAsync(session, record, capture, sink, ex).ConfigureAwait(false);
+                return;
+            }
+
             ct.ThrowIfCancellationRequested(); // shutdown treats the app closing like its time cap and returns null
             session.Mark("handshake");
-            if (termination is null && !session.Faulted.IsCompleted)
+
+            // A socket fault after the last frame went out: without a Termination summary the transcript may be missing
+            // its tail, so it is kept for a retry rather than pasted.
+            if (termination is null && streamEnd.Fault!.Task.IsCompleted)
+            {
+                await SaveForRetryAsync(session, record, capture, sink, streamEnd.Fault.Task.Result).ConfigureAwait(false);
+                return;
+            }
+
+            // Audio sent again after a long outage could not all be kept: words may be missing, so the whole recording is
+            // transcribed again instead.
+            if (session.LostAudio)
+            {
+                await SaveForRetryAsync(session, record, capture, sink, new IOException("The connection was down too long to send the recording again")).ConfigureAwait(false);
+                return;
+            }
+
+            if (termination is null)
             {
                 _logger.LogWarning("No Termination summary from the streaming session; the transcript may be missing its last words");
             }
-
-            // A socket fault after the release is no longer being awaited; without a Termination summary the
-            // transcript may be missing its tail, so save it as Failed (audio kept for Retry) rather than paste it.
-            if (termination is null && session.Faulted.IsCompleted)
-            {
-                await FailAsync(session, record, capture, sink, transcriber, session.Faulted.Result, ct).ConfigureAwait(false);
-                return;
-            }
             var audioSeconds = termination?.AudioDurationSeconds ?? session.AudioDuration.TotalSeconds;
             record.DurationMs = (int)(session.AudioDuration.TotalMilliseconds);
-            record.CostEstimate = CostEstimator.SttCost(settings.SpeechModel, BilledDuration(termination, TimeSpan.FromSeconds(audioSeconds)));
+            // After a reconnection the last session's summary covers only its part: the recording's length is the estimate.
+            record.CostEstimate = CostEstimator.SttCost(settings.SpeechModel, session.Connections > 1 ? session.AudioDuration : BilledDuration(termination, TimeSpan.FromSeconds(audioSeconds)));
             var rawText = session.Assembler.FinalText;
             record.RawTranscript = rawText;
             if (!session.Assembler.HasOpenTurn && session.Assembler.ClosedText != rawText)
@@ -804,12 +833,12 @@ public sealed class DictationOrchestrator : BackgroundService
             // The recording is finished (Complete) only once its record is saved: until then its header keeps the
             // "unfinished" marker, so a crash or kill during cleanup or insertion leaves a file the next start
             // recovers into History instead of an orphan the sweep deletes.
-            record.AudioPath = sink?.Path;
+            record.AudioPath = settings.StoreAudio ? sink.Path : null;
 
             if (string.IsNullOrWhiteSpace(rawText))
             {
                 _machine.Fire(DictationTrigger.NothingHeard);
-                sink?.Discard();
+                sink.Discard();
                 record.AudioPath = null;
                 _logger.LogInformation("Nothing heard (ms since the press: {Timings})", session.Timings());
                 PublishIdle(session, "Nothing heard");
@@ -888,16 +917,23 @@ public sealed class DictationOrchestrator : BackgroundService
             record.UpdatedAt = _time.GetUtcNow();
             if (await SaveRecordAsync(record).ConfigureAwait(false))
             {
-                sink?.Complete();
+                if (record.AudioPath is not null)
+                {
+                    sink.Complete();
+                }
+                else
+                {
+                    sink.Discard();
+                }
             }
 
             _ = BumpDictionaryUsageAsync(keyterms, rawText);
             PublishIdle(session, badge);
-            _logger.LogInformation("Dictation {Status}: {Words} words, {Duration:0.0}s audio, llm={Model} (ms since the press: {Timings})", record.Status, CountWords(text), audioSeconds, result.Model ?? "none", session.Timings());
+            _logger.LogInformation("Dictation {Status}: {Words} words, {Duration:0.0}s audio, {Connections} connection(s), llm={Model} (ms since the press: {Timings})", record.Status, CountWords(text), audioSeconds, session.Connections, result.Model ?? "none", session.Timings());
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            await SaveInterruptedAsync(session, record, capture, sink, transcriber).ConfigureAwait(false);
+            await SaveInterruptedAsync(session, record, capture, sink, session.Transcriber).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -907,7 +943,7 @@ public sealed class DictationOrchestrator : BackgroundService
                 _machine.Fire(DictationTrigger.Failed);
             }
 
-            await FailAsync(session, record, capture, sink, transcriber, ex, CancellationToken.None).ConfigureAwait(false);
+            await FailAsync(session, record, capture, sink, session.Transcriber, ex, CancellationToken.None).ConfigureAwait(false);
         }
         finally
         {
@@ -915,9 +951,9 @@ public sealed class DictationOrchestrator : BackgroundService
             {
                 capture?.Dispose();
                 sink?.Dispose();
-                if (transcriber is not null)
+                if (session.Transcriber is { } current)
                 {
-                    await transcriber.DisposeAsync().ConfigureAwait(false);
+                    await current.DisposeAsync().ConfigureAwait(false);
                 }
             }
             catch (Exception ex)
@@ -941,6 +977,308 @@ public sealed class DictationOrchestrator : BackgroundService
                 PublishIdle(null);
             }
         }
+    }
+
+    /// <summary>How <see cref="StreamAsync"/> ended: every frame sent on <see cref="Transcriber"/> (whose fault may still come), or no connection in time.</summary>
+    private sealed record StreamEnd(IStreamingTranscriber? Transcriber, TaskCompletionSource<Exception>? Fault, Exception? Error);
+
+    /// <summary>
+    /// Streams the recording to AssemblyAI for as long as it lasts, reconnecting whenever the connection cannot be made or
+    /// drops: the microphone never waits for the network. Audio not yet covered by a closed turn is kept, so a new
+    /// connection is sent it again and nothing said during an outage is lost; the new session's turns go after the
+    /// closed ones. Ends with the transcriber once every frame of the finished recording is sent, or without one when the
+    /// recording has ended and no connection came within the release grace (<see cref="ReleaseReconnectGrace"/>).
+    /// </summary>
+    private async Task<StreamEnd> StreamAsync(DictationSession session, AppSettings settings, CancellationToken ct)
+    {
+        await Task.Yield(); // the caller goes on to the window lookup at once
+        var backoff = ReconnectFirstDelay;
+        Exception? lastError = null;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var budget = session.ReconnectBudget(_time.GetUtcNow());
+            if (budget is { } b && b <= TimeSpan.Zero)
+            {
+                return new StreamEnd(null, null, lastError ?? new TimeoutException("No connection"));
+            }
+
+            var t = _transcribers.Create();
+            session.AttachTranscriber(t);
+            var fault = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var segmentStartMs = new long[1];
+            Action<TurnMessage> onTurn = turn =>
+            {
+                if (session.Assembler.Ingest(turn) && Publishes(session))
+                {
+                    _hub.Update(s => s with { LiveText = session.Assembler.LiveText });
+                }
+
+                // The words a closed turn covers will not be needed again after a reconnection.
+                if (turn.EndOfTurn && turn.Words is { Count: > 0 } words)
+                {
+                    session.ConfirmUntil(Volatile.Read(ref segmentStartMs[0]) + (long)words[^1].End);
+                }
+            };
+            Action<Exception> onFault = ex => fault.TrySetResult(ex);
+            t.TurnReceived += onTurn;
+            t.Faulted += onFault;
+            session.DropStream = ex => fault.TrySetResult(ex);
+            var connected = false;
+            using (var timeoutCts = new CancellationTokenSource(budget is { } left && left < _connectTimeout ? left : _connectTimeout, _time))
+            using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token))
+            {
+                try
+                {
+                    if (_time.GetUtcNow() < _simulatedOutageUntil)
+                    {
+                        throw new IOException("Simulated outage");
+                    }
+
+                    await t.ConnectAsync(BuildSessionOptions(settings), connectCts.Token).ConfigureAwait(false);
+                    connected = true;
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    lastError = new TimeoutException("Connection timed out");
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    lastError = ex;
+                }
+            }
+
+            if (!connected)
+            {
+                t.TurnReceived -= onTurn;
+                t.Faulted -= onFault;
+                await DisposeQuietlyAsync(t).ConfigureAwait(false);
+                GoOffline(session, lastError);
+                // The user finishing cuts the wait short: the grace is better spent trying again at once.
+                var wait = session.ReconnectBudget(_time.GetUtcNow()) is { } remaining && remaining < backoff ? remaining : backoff;
+                if (wait > TimeSpan.Zero)
+                {
+                    try
+                    {
+                        await session.RecordingEnded.WaitAsync(wait, _time, ct).ConfigureAwait(false);
+                    }
+                    catch (TimeoutException)
+                    {
+                    }
+                }
+
+                backoff = TimeSpan.FromTicks(Math.Min(backoff.Ticks * 2, ReconnectMaxDelay.Ticks));
+                continue;
+            }
+
+            Volatile.Write(ref segmentStartMs[0], session.StartSegment());
+            if (session.Connections == 1)
+            {
+                session.Mark("begin");
+                _logger.LogInformation("Connect latency {Latency} ms", t.ConnectLatency?.TotalMilliseconds ?? -1);
+                if (_machine.State == DictationState.Arming)
+                {
+                    _machine.Fire(DictationTrigger.BeginReceived);
+                    PublishSession(session, DictationState.Recording, null);
+                }
+            }
+            else
+            {
+                _logger.LogInformation("Reconnected (connection {Count}); sending again from {Ms} ms", session.Connections, segmentStartMs[0]);
+            }
+
+            if (session.Offline)
+            {
+                session.Offline = false;
+                if (Publishes(session))
+                {
+                    _hub.Update(s => s with { StreamOffline = false });
+                }
+            }
+
+            backoff = ReconnectFirstDelay;
+            if (await SendAllAsync(session, t, fault, ct).ConfigureAwait(false))
+            {
+                return new StreamEnd(t, fault, null);
+            }
+
+            lastError = await fault.Task.ConfigureAwait(false);
+            t.TurnReceived -= onTurn;
+            t.Faulted -= onFault;
+            await DisposeQuietlyAsync(t).ConfigureAwait(false);
+            GoOffline(session, lastError);
+        }
+    }
+
+    /// <summary>Sends the audio a new connection needs (kept from before an outage), then every frame as it comes. False on a fault.</summary>
+    private static async Task<bool> SendAllAsync(DictationSession session, IStreamingTranscriber t, TaskCompletionSource<Exception> fault, CancellationToken ct)
+    {
+        try
+        {
+            foreach (var frame in session.KeptFrames())
+            {
+                if (fault.Task.IsCompleted)
+                {
+                    return false;
+                }
+
+                await t.SendAudioAsync(frame.Pcm16, ct).ConfigureAwait(false);
+            }
+
+            var reader = session.Frames.Reader;
+            while (true)
+            {
+                var more = reader.WaitToReadAsync(ct).AsTask();
+                if (await Task.WhenAny(more, fault.Task).ConfigureAwait(false) == fault.Task)
+                {
+                    return false;
+                }
+
+                if (!await more.ConfigureAwait(false))
+                {
+                    return true; // completed and empty: everything was sent
+                }
+
+                while (reader.TryRead(out var frame))
+                {
+                    if (fault.Task.IsCompleted)
+                    {
+                        return false;
+                    }
+
+                    session.Keep(frame);
+                    await t.SendAudioAsync(frame.Pcm16, ct).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            fault.TrySetResult(ex); // a send on a dead socket is a fault like any other
+            return false;
+        }
+    }
+
+    private static async Task DisposeQuietlyAsync(IStreamingTranscriber t)
+    {
+        try
+        {
+            await t.AbortAsync().ConfigureAwait(false);
+            await t.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // Already broken: nothing to tidy.
+        }
+    }
+
+    /// <summary>The Flow bar says the stream is down while the recording goes on; the user is told what happened when they finish.</summary>
+    private void GoOffline(DictationSession session, Exception? error)
+    {
+        if (!session.Offline)
+        {
+            session.Offline = true;
+            _logger.LogWarning("Streaming connection down ({Reason}); still recording, reconnecting", error?.Message ?? "unknown");
+            if (Publishes(session))
+            {
+                _hub.Update(s => s with { StreamOffline = true });
+            }
+        }
+    }
+
+    /// <summary>
+    /// Test and support hook: drops the current dictation's connection as a network fault would, and refuses new
+    /// connections for <paramref name="outage"/>, so the reconnection and the retry after the dictation can be tried
+    /// without touching the PC's network.
+    /// </summary>
+    public void SimulateNetworkOutage(TimeSpan outage)
+    {
+        _simulatedOutageUntil = _time.GetUtcNow() + outage;
+        Volatile.Read(ref _session)?.DropStream?.Invoke(new IOException("Simulated network fault"));
+    }
+
+    /// <summary>
+    /// The recording is whole but its transcript is not (the connection was down when the user finished and did not come
+    /// back in time, or dropped at the very end): keep it as a Failed record with its audio and the words heard so far,
+    /// say so now that the user has finished, and transcribe it again by itself once the PC is online.
+    /// </summary>
+    private async Task SaveForRetryAsync(DictationSession session, DictationRecord record, IAudioCapture? capture, IAudioSink? sink, Exception error)
+    {
+        _logger.LogWarning(error, "Dictation kept for a retry");
+        capture?.Stop();
+        session.Frames.Writer.TryComplete();
+        if (session.Transcriber is { } t)
+        {
+            await DisposeQuietlyAsync(t).ConfigureAwait(false);
+        }
+
+        if (sink is not null && sink.BytesWritten > 0)
+        {
+            record.AudioPath = sink.Path;
+        }
+        else
+        {
+            sink?.Discard();
+        }
+
+        record.Status = RecordStatus.Failed;
+        record.FailureReason = OfflineReason + error.Message;
+        record.RawTranscript = session.Assembler.FinalText;
+        record.Tone = session.Tone;
+        record.Level = session.Level;
+        record.DurationMs = (int)session.AudioDuration.TotalMilliseconds;
+        if (session.Connections > 0)
+        {
+            record.CostEstimate = CostEstimator.SttCost(_settings.Current.SpeechModel, session.AudioDuration);
+        }
+
+        record.UpdatedAt = _time.GetUtcNow();
+        if (!_machine.IsIdle)
+        {
+            _machine.Fire(DictationTrigger.Failed);
+        }
+
+        if (record.AudioPath is not null)
+        {
+            if (await SaveRecordAsync(record).ConfigureAwait(false))
+            {
+                sink?.Complete();
+                _retries.Schedule(record.Id);
+                _notifier.Toast("Network dropped", "Your recording is saved. It will be transcribed and copied to the clipboard when you are back online.", ToastKind.Warning);
+            }
+            else
+            {
+                // Left unfinished on purpose: the next start recovers it into History for Retry.
+                _notifier.Toast("Network dropped", "History could not be written; the recording is kept and will be listed in History after a restart.", ToastKind.Warning);
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(record.RawTranscript))
+        {
+            var saved = await SaveRecordAsync(record).ConfigureAwait(false);
+            _notifier.Toast("Network dropped", saved ? "What was heard so far is saved in History." : "History could not be written (see the log).", ToastKind.Warning);
+        }
+        else
+        {
+            _notifier.Toast("Network dropped", "Nothing was recorded.", ToastKind.Warning);
+        }
+
+        PublishIdle(session, "Saved for retry");
+    }
+
+    /// <summary>
+    /// The automatic retry of a dictation the network let down (<see cref="SaveForRetryAsync"/>), run by
+    /// <see cref="AutoRetryService"/> once the PC is online: the same as Retry in History, but quiet about failures it will
+    /// try again (<see cref="RetryResult.TryLater"/>: busy, the network, an unfinished transcription);
+    /// <paramref name="lastAttempt"/> says so when it gives up.
+    /// </summary>
+    public async Task<RetryResult> RetryAutomaticallyAsync(long recordId, bool lastAttempt, CancellationToken ct)
+    {
+        var result = await RetryRecordAsync(recordId, automatic: true, ct).ConfigureAwait(false);
+        if (result == RetryResult.TryLater && lastAttempt)
+        {
+            _notifier.Toast("Saved dictation", "It could not be transcribed yet. Use Retry in History.", ToastKind.Warning);
+        }
+
+        return result;
     }
 
     private async Task DiscardAsync(DictationSession session, IAudioCapture? capture, IAudioSink? sink, IStreamingTranscriber? transcriber, string? badge)
@@ -1390,7 +1728,7 @@ public sealed class DictationOrchestrator : BackgroundService
     {
         if (Publishes(session))
         {
-            _hub.Publish(new DictationStatus(state, session.Assembler.LiveText, session.LastPeak, session.Tone, session.Level, badge, session.StartedAt, session.Context.ProcessName, _hotkeys.Enabled));
+            _hub.Publish(new DictationStatus(state, session.Assembler.LiveText, session.LastPeak, session.Tone, session.Level, badge, session.StartedAt, session.Context.ProcessName, _hotkeys.Enabled, session.Offline));
         }
     }
 
@@ -1546,6 +1884,15 @@ public sealed class DictationOrchestrator : BackgroundService
         private int _releaseKind = -1; // -1 not released, 0 hold, 1 tap
         private long _bytes;
         private IStreamingTranscriber? _transcriber;
+        private bool _offline;
+        private const long BytesPerSecond = AudioFrame.SampleRate * 2L;
+        private readonly TaskCompletionSource _recordingEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly LinkedList<(long StartMs, AudioFrame Frame)> _kept = new();
+        private long _keptBytes;
+        private long _sentBytes;
+        private bool _keptOverflowed;
+        private DateTimeOffset? _recordingEndedAt;
+        private TimeSpan _grace = ReleaseReconnectGrace;
 
         public DateTimeOffset StartedAt { get; } = startedAt;
 
@@ -1634,7 +1981,116 @@ public sealed class DictationOrchestrator : BackgroundService
             FrameCount++;
         }
 
-        public void AttachTranscriber(IStreamingTranscriber transcriber) => _transcriber = transcriber;
+        public void AttachTranscriber(IStreamingTranscriber transcriber) => Volatile.Write(ref _transcriber, transcriber);
+
+        /// <summary>The current streaming connection, if any.</summary>
+        public IStreamingTranscriber? Transcriber => Volatile.Read(ref _transcriber);
+
+        /// <summary>Drops the current connection as a network fault would (the simulated outage).</summary>
+        public Action<Exception>? DropStream { get; set; }
+
+        /// <summary>The stream is down and reconnecting; the recording goes on.</summary>
+        public bool Offline
+        {
+            get => Volatile.Read(ref _offline);
+            set => Volatile.Write(ref _offline, value);
+        }
+
+        /// <summary>Streaming connections made so far (more than one after a reconnection).</summary>
+        public int Connections { get; private set; }
+
+        /// <summary>Audio that could not be kept for sending again was needed after a reconnection: words may be missing.</summary>
+        public bool LostAudio { get; private set; }
+
+        /// <summary>Completes when the microphone stops (see <see cref="EndRecording"/>).</summary>
+        public Task RecordingEnded => _recordingEnded.Task;
+
+        /// <summary>The microphone stopped (released, capped): from now a connection has <paramref name="grace"/> to come.</summary>
+        public void EndRecording(DateTimeOffset now, TimeSpan grace)
+        {
+            lock (_kept)
+            {
+                _grace = grace;
+                _recordingEndedAt = now;
+            }
+
+            _recordingEnded.TrySetResult();
+        }
+
+        /// <summary>Null while recording (reconnect for as long as it lasts); afterwards what is left of the grace.</summary>
+        public TimeSpan? ReconnectBudget(DateTimeOffset now)
+        {
+            lock (_kept)
+            {
+                return _recordingEndedAt is { } ended ? _grace - (now - ended) : null;
+            }
+        }
+
+        /// <summary>A frame about to be sent: kept until a closed turn covers it, the oldest dropped past <see cref="MaxKeptAudio"/>.</summary>
+        public void Keep(AudioFrame frame)
+        {
+            lock (_kept)
+            {
+                _kept.AddLast((_sentBytes * 1000 / BytesPerSecond, frame));
+                _sentBytes += frame.Pcm16.Length;
+                _keptBytes += frame.Pcm16.Length;
+                while (_keptBytes > (long)MaxKeptAudio.TotalSeconds * BytesPerSecond && _kept.Count > 1)
+                {
+                    _keptBytes -= _kept.First!.Value.Frame.Pcm16.Length;
+                    _kept.RemoveFirst();
+                    _keptOverflowed = true;
+                }
+            }
+        }
+
+        /// <summary>A closed turn ends at <paramref name="ms"/> into the recording: the frames before it will not be needed again.</summary>
+        public void ConfirmUntil(long ms)
+        {
+            lock (_kept)
+            {
+                while (_kept.First is { } first && first.Value.StartMs + first.Value.Frame.Pcm16.Length * 1000L / BytesPerSecond <= ms)
+                {
+                    _keptBytes -= first.Value.Frame.Pcm16.Length;
+                    _kept.RemoveFirst();
+                }
+
+                // Everything before the turn's end is covered, so older drops no longer matter.
+                if (_kept.First is null || _kept.First.Value.StartMs <= ms)
+                {
+                    _keptOverflowed = false;
+                }
+            }
+        }
+
+        public IReadOnlyList<AudioFrame> KeptFrames()
+        {
+            lock (_kept)
+            {
+                return _kept.Select(k => k.Frame).ToList();
+            }
+        }
+
+        /// <summary>
+        /// A connection was made: returns where its audio starts in the recording. A reconnection sends the kept frames
+        /// again, so the transcript drops its open turn (heard again) and numbers the new session's turns after the closed ones.
+        /// </summary>
+        public long StartSegment()
+        {
+            lock (_kept)
+            {
+                Connections++;
+                if (Connections > 1)
+                {
+                    Assembler.StartSegment();
+                    if (_keptOverflowed)
+                    {
+                        LostAudio = true;
+                    }
+                }
+
+                return _kept.First?.Value.StartMs ?? _sentBytes * 1000 / BytesPerSecond;
+            }
+        }
 
         public async Task PushKeytermsAsync(IReadOnlyList<string> keyterms, ILogger logger)
         {

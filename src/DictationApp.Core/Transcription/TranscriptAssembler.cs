@@ -10,6 +10,9 @@ public sealed class TranscriptAssembler
     private readonly SortedDictionary<int, TurnMessage> _turns = [];
     private readonly object _lock = new();
 
+    // Added to turn_order: a new streaming session after a reconnection numbers its turns from 0 again.
+    private int _orderOffset;
+
     public int TurnCount
     {
         get
@@ -136,7 +139,8 @@ public sealed class TranscriptAssembler
         ArgumentNullException.ThrowIfNull(turn);
         lock (_lock)
         {
-            if (_turns.TryGetValue(turn.TurnOrder, out var existing))
+            var key = turn.TurnOrder + _orderOffset;
+            if (_turns.TryGetValue(key, out var existing))
             {
                 // Never let an unformatted or partial turn overwrite a formatted, closed one.
                 if (existing.EndOfTurn && !turn.EndOfTurn)
@@ -155,8 +159,25 @@ public sealed class TranscriptAssembler
                 }
             }
 
-            _turns[turn.TurnOrder] = turn;
+            _turns[key] = turn;
             return true;
+        }
+    }
+
+    /// <summary>
+    /// A new streaming session continues the dictation after the connection dropped: the open turn is dropped (its audio
+    /// is sent again) and the new session's turns, numbered from 0 again, go after the closed ones.
+    /// </summary>
+    public void StartSegment()
+    {
+        lock (_lock)
+        {
+            foreach (var open in _turns.Where(t => !t.Value.EndOfTurn).Select(t => t.Key).ToList())
+            {
+                _turns.Remove(open);
+            }
+
+            _orderOffset = _turns.Count == 0 ? 0 : _turns.Keys.Last() + 1;
         }
     }
 
@@ -165,6 +186,7 @@ public sealed class TranscriptAssembler
         lock (_lock)
         {
             _turns.Clear();
+            _orderOffset = 0;
         }
     }
 
