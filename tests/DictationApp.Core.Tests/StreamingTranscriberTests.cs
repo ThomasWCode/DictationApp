@@ -10,16 +10,23 @@ using NSubstitute;
 
 namespace DictationApp.Core.Tests;
 
-/// <summary>The real transcriber against a scripted AssemblyAI over a local WebSocket.</summary>
+/// <summary>
+/// The real transcriber against a scripted AssemblyAI over a local WebSocket. Each test sends 2 s of audio, so with the
+/// 300 ms silence tail ForceEndpoint goes out at 2.3 s; the session asks for a 1 s min_turn_silence.
+/// </summary>
 public class StreamingTranscriberTests
 {
-    private static string Turn(int order, string text, bool endOfTurn, bool formatted) =>
-        $$"""{"type":"Turn","turn_order":{{order}},"turn_is_formatted":{{(formatted ? "true" : "false")}},"end_of_turn":{{(endOfTurn ? "true" : "false")}},"transcript":"{{text}}","utterance":"{{text}}"}""";
+    /// <summary>A Turn message; <paramref name="endMs"/> gives it one word ending there, as the server times words.</summary>
+    private static string Turn(int order, string text, bool endOfTurn, bool formatted, int? endMs = null)
+    {
+        var words = endMs is { } end ? $$""","words":[{"text":"x","start":{{end - 100}},"end":{{end}},"confidence":0.9,"word_is_final":true}]""" : "";
+        return $$"""{"type":"Turn","turn_order":{{order}},"turn_is_formatted":{{(formatted ? "true" : "false")}},"end_of_turn":{{(endOfTurn ? "true" : "false")}},"transcript":"{{text}}","utterance":"{{text}}"{{words}}}""";
+    }
 
     [Fact]
     public async Task The_closing_turn_is_signalled_in_its_formatted_form_once_the_transcript_has_it()
     {
-        await using var server = new ScriptedServer([Turn(0, "hello", false, false)], [Turn(0, "hello world", true, false), Turn(0, "Hello, world.", true, true)]);
+        await using var server = new ScriptedServer([Turn(0, "hello", false, false)], [Turn(0, "hello world", true, false, 1900), Turn(0, "Hello, world.", true, true, 1900)]);
         var (transcriber, assembler) = await ConnectedAsync(server, "hello");
 
         string? atSignal = null;
@@ -36,8 +43,8 @@ public class StreamingTranscriberTests
     {
         // Turn 0 ended at a pause (its formatted copy still on the way) and turn 1 is being spoken at the release.
         await using var server = new ScriptedServer(
-            [Turn(0, "first part", true, false), Turn(1, "and", false, false)],
-            [Turn(0, "First part.", true, true), Turn(1, "and the rest", true, false), Turn(1, "And the rest.", true, true)]);
+            [Turn(0, "first part", true, false, 300), Turn(1, "and", false, false)],
+            [Turn(0, "First part.", true, true, 300), Turn(1, "and the rest", true, false, 1900), Turn(1, "And the rest.", true, true, 1900)]);
         var (transcriber, assembler) = await ConnectedAsync(server, "first part and");
 
         string? atSignal = null;
@@ -48,11 +55,30 @@ public class StreamingTranscriberTests
     }
 
     [Fact]
+    public async Task A_turn_open_at_the_release_that_the_server_ended_by_itself_waits_for_the_summary()
+    {
+        // Turn 0 was open at the release, but the audio already held a pause after it and more words: the server ends
+        // turn 0 by itself (its last word 2 s before the end of the audio) and only then reaches turn 1.
+        await using var server = new ScriptedServer(
+            [Turn(0, "first part", false, false)],
+            [Turn(0, "first part", true, false, 300), Turn(0, "First part.", true, true, 300), Turn(1, "and", false, false), Turn(1, "And the rest.", true, true, 1900)]);
+        var (transcriber, assembler) = await ConnectedAsync(server, "first part");
+
+        string? atSignal = null;
+        var termination = await transcriber.ShutdownAsync(TimeSpan.FromSeconds(2.5), CancellationToken.None, () => atSignal = Text(assembler));
+
+        Assert.Null(atSignal);
+        Assert.NotNull(termination);
+        Assert.Equal("First part. And the rest.", Text(assembler));
+        await transcriber.DisposeAsync();
+    }
+
+    [Fact]
     public async Task With_no_turn_open_at_the_release_the_caller_waits_for_the_summary()
     {
         // The turn had closed (its formatted copy comes after the release): the client cannot tell a finished
         // transcript from a server still behind.
-        await using var server = new ScriptedServer([Turn(0, "all said", true, false)], [Turn(0, "All said.", true, true)]);
+        await using var server = new ScriptedServer([Turn(0, "all said", true, false, 300)], [Turn(0, "All said.", true, true, 300)]);
         var (transcriber, _) = await ConnectedAsync(server, "all said");
 
         var signalled = false;
@@ -71,7 +97,7 @@ public class StreamingTranscriberTests
         }
     }
 
-    /// <summary>Connects, sends a frame and waits until the server's answer to it is in the transcript.</summary>
+    /// <summary>Connects, sends 2 s of audio and waits until the server's answer to it is in the transcript.</summary>
     private static async Task<(AssemblyAiStreamingTranscriber, TranscriptAssembler)> ConnectedAsync(ScriptedServer server, string heard)
     {
         var keys = Substitute.For<IApiKeyProvider>();
@@ -85,8 +111,8 @@ public class StreamingTranscriberTests
                 assembler.Ingest(turn);
             }
         };
-        await transcriber.ConnectAsync(new SessionOptions(), CancellationToken.None);
-        await transcriber.SendAudioAsync(new byte[3200], CancellationToken.None);
+        await transcriber.ConnectAsync(new SessionOptions { MinTurnSilenceMs = 1000 }, CancellationToken.None);
+        await transcriber.SendAudioAsync(new byte[64000], CancellationToken.None);
         var deadline = DateTime.UtcNow.AddSeconds(3);
         while (Text(assembler) != heard)
         {
@@ -163,7 +189,7 @@ public class StreamingTranscriberTests
                 }
                 else if (text.Contains("Terminate"))
                 {
-                    await SendAsync(ws, """{"type":"Termination","audio_duration_seconds":1.0,"session_duration_seconds":2.0}""", ct);
+                    await SendAsync(ws, """{"type":"Termination","audio_duration_seconds":2.3,"session_duration_seconds":3.0}""", ct);
                     await ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "done", ct);
                 }
             }

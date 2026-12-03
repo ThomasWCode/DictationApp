@@ -74,8 +74,9 @@ unavailable) handles the unambiguous forms itself: "1." / "1)" / "1:" markers an
 "point one", "item one" (words or digits), provided at least two markers run 1, 2, 3… in order. Trailing
 "and" / "then" before the next item is dropped. "Version 1.2" and "my number one priority" stay as prose.
 
-Speed: the cleanup starts as soon as the transcriber closes the turn that was open at the release (the session's
-Termination summary arrives during it), the connection to Anthropic is warmed when the microphone starts, and the
+Speed: the cleanup starts as soon as the transcriber's reply to the release closes the last turn (the session's
+Termination summary arrives during it; when the reply cannot be told apart from an earlier end of turn, the summary is
+waited for), the connection to Anthropic is warmed when the microphone starts, and the
 system prompt is cached.
 
 Safety net: each model gets 4 s and the whole chain 8 s. The default model is `claude-haiku-5-5` (about $0.0001 a
