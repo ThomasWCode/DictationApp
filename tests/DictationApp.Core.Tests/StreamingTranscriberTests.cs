@@ -61,7 +61,10 @@ public class StreamingTranscriberTests
         // turn 0 by itself (its last word 2 s before the end of the audio) and only then reaches turn 1.
         await using var server = new ScriptedServer(
             [Turn(0, "first part", false, false)],
-            [Turn(0, "first part", true, false, 300), Turn(0, "First part.", true, true, 300), Turn(1, "and", false, false), Turn(1, "And the rest.", true, true, 1900)]);
+            [Turn(0, "first part", true, false, 300), Turn(0, "First part.", true, true, 300), Turn(1, "and", false, false), Turn(1, "And the rest.", true, true, 1900)],
+            // Terminate goes out after turn 0's copy, and this server reads it only after its last reply: short pauses
+            // keep that well inside the transcriber's 1 s wait for the summary on a busy CI runner.
+            pauseMs: 30);
         var (transcriber, assembler) = await ConnectedAsync(server, "first part");
 
         string? atSignal = null;
@@ -133,8 +136,11 @@ public class StreamingTranscriberTests
         private readonly CancellationTokenSource _cts = new();
         private readonly Task _serving;
 
-        public ScriptedServer(IReadOnlyList<string> onAudio, IReadOnlyList<string> onForceEndpoint)
+        private readonly int _pauseMs;
+
+        public ScriptedServer(IReadOnlyList<string> onAudio, IReadOnlyList<string> onForceEndpoint, int pauseMs = 150)
         {
+            _pauseMs = pauseMs;
             _listener.Start();
             Endpoint = new Uri($"ws://127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}/v3/ws");
             _serving = Task.Run(() => ServeAsync(onAudio, onForceEndpoint, _cts.Token));
@@ -184,7 +190,7 @@ public class StreamingTranscriberTests
                     foreach (var m in onForceEndpoint)
                     {
                         await SendAsync(ws, m, ct);
-                        await Task.Delay(150, ct);
+                        await Task.Delay(_pauseMs, ct);
                     }
                 }
                 else if (text.Contains("Terminate"))
