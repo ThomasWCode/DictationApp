@@ -42,6 +42,9 @@ public sealed class DictationOrchestrator : BackgroundService
     /// <summary>Failure reason of a dictation saved for a retry because the network let it down.</summary>
     public const string OfflineReason = "Offline: ";
 
+    /// <summary>An automatic retry copies its text only within this long of the dictation's end; later it goes to History alone.</summary>
+    public static readonly TimeSpan AutoCopyWindow = TimeSpan.FromSeconds(90);
+
     /// <summary>After the user finishes, how long a stream that is down may take to come back before the dictation is saved for a retry.</summary>
     public static readonly TimeSpan ReleaseReconnectGrace = TimeSpan.FromSeconds(3);
 
@@ -260,21 +263,28 @@ public sealed class DictationOrchestrator : BackgroundService
             var request = new PostProcessRequest(record.Level, record.Tone, KeytermsSelector.Select(settings.Dictionary), record.ProcessName ?? string.Empty, record.Url, null, PauseMarkedTranscript: transcript.PauseMarkedText);
             var result = await _postProcessor.ProcessAsync(transcript.Text, request, token).ConfigureAwait(false);
             ReportCleanupProblem(result);
-            await _clipboardGate.WaitAsync(token).ConfigureAwait(false);
-            try
+
+            // An automatic retry takes over the clipboard only soon after the dictation: later, the user has moved on and
+            // the text waits in History instead.
+            var copy = !automatic || _time.GetUtcNow() - (record.CreatedAt + TimeSpan.FromMilliseconds(record.DurationMs)) <= AutoCopyWindow;
+            if (copy)
             {
-                await _clipboard.SetTextAsync(result.Text, token).ConfigureAwait(false);
-            }
-            finally
-            {
-                _clipboardGate.Release();
+                await _clipboardGate.WaitAsync(token).ConfigureAwait(false);
+                try
+                {
+                    await _clipboard.SetTextAsync(result.Text, token).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _clipboardGate.Release();
+                }
             }
 
             record.RawTranscript = transcript.Text;
             record.CleanedText = result.Applied ? result.Text : string.Empty;
             record.InsertedText = result.Text;
             record.LlmModel = result.Model;
-            record.Status = RecordStatus.CopiedOnly;
+            record.Status = copy ? RecordStatus.CopiedOnly : RecordStatus.Transcribed;
             record.FailureReason = result.Applied ? null : result.FailureReason;
             record.UpdatedAt = _time.GetUtcNow();
             record.CostEstimate += CostEstimator.LlmCost(result.Model, result.PromptTokens, result.CompletionTokens, result.CacheReadTokens, result.CacheWriteTokens);
@@ -301,7 +311,7 @@ public sealed class DictationOrchestrator : BackgroundService
 
             if (automatic)
             {
-                _notifier.Toast("Saved dictation transcribed", "The dictation recorded while offline is on the clipboard.", ToastKind.Success);
+                _notifier.Toast("Saved dictation transcribed", copy ? "The dictation recorded while offline is on the clipboard." : "The dictation recorded while offline is in History.", ToastKind.Success);
             }
             else
             {
