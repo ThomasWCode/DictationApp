@@ -10,6 +10,7 @@ updates, Open logs folder, Quit). Double-clicking the tray icon opens History.
 |---|---|
 | Hold-to-talk | Hold the chord (default **Ctrl+Win**), speak, release. Audio is captured from the instant the chord goes down, before the server connection exists, so nothing is lost to connect latency. Releasing ends the recording at once, even while the connection is still being set up; the last fraction of a second before the release is kept. |
 | Microphone ready | The microphone is opened once while idle and only started on the key press, so recording begins 15–100 ms after the chord instead of up to 1.5 s (opening DSP microphones such as Intel Smart Sound is slow). Windows shows the microphone as in use only while dictating. The window and browser-URL lookup runs after the microphone has started. A device change, error or turning off Settings › Audio › "Keep the microphone ready" falls back to opening the device on each press. |
+| Microphone listening | Off by default. Settings › Audio › "Keep the microphone listening for an hour after each dictation" keeps the microphone running, not just ready, for an hour after each dictation and after the app starts (it starts with Windows, so a boot counts as a use); each use starts the hour again, then it stops until the next dictation. A started-but-idle DSP microphone powers down within a few seconds and then takes ~250 ms to start, cutting off the first word; a running one starts at once, and each dictation also gets the 300 ms before the press. Nothing is sent or saved before the press. Shared mode, so other apps can use the microphone meanwhile, but Windows shows it as in use. |
 | Double-tap for hands-free | Tap the chord twice within 400 ms and the dictation the first tap started keeps running with nothing held (its microphone has been on since that first tap); press the chord once to stop. Both ways work all the time, no mode to choose. In hands-free mode only Escape is intercepted (discard, while it records); the keyboard otherwise behaves normally, so tone and level are changed with the Flow bar chips. "Start dictation" in the tray menu starts a hands-free dictation too. |
 | Short tap | A lone press shorter than 300 ms (timed from the key presses themselves, however long the start-up takes) is cancelled once the 400 ms double-tap window has passed: nothing is inserted or stored. The streaming session has usually not begun by then; if it has, at most a fraction of a second is billed. |
 | Start menu stays closed | When a chord containing Win fires, an unassigned virtual key (0xE8) is injected so Windows treats the Win press as part of a combination. Win alone still opens Start; Win+E, Win+D and friends work normally. |
@@ -17,10 +18,11 @@ updates, Open logs folder, Quit). Double-clicking the tray icon opens History.
 | Network trouble | A connection that cannot be made or drops never ends the recording: the microphone goes on, the stream reconnects with a growing delay (0.5 s doubling to 4 s) and sends again the audio no finished turn covers, so nothing said during the outage is lost and the new session's turns join the old. The Flow bar reads "Offline · still recording" meanwhile. If the connection is still down when you finish, it gets 3 s more; then the dictation is saved in History with its audio, a toast says so, and it is transcribed again by itself once the PC is online (up to 8 tries, with a toast; the text is copied to the clipboard only if that is within 90 s of the dictation's end, otherwise it waits in History as "Transcribed"). The recording is written to a file even with "Store audio" off, and deleted once the dictation is safely in. |
 | Quitting mid-dictation | Quit, sign-out or shutdown during a dictation keeps it in History as Failed ("Interrupted") with its audio and the words heard, for Retry. A dictation cut short by a crash or a power cut is recovered the same way at the next start. |
 | Arrow keys while holding | ←/→ cycle the tone (Neutral → Formal → Casual), ↑/↓ cycle the cleanup level. While the chord is held every other key is swallowed so Win+Ctrl+Left cannot switch virtual desktops mid-sentence. |
+| Tab to shorten | Tab while the chord is held, then letting go of the chord within 2 s, finishes the dictation shortened, like the phone's →\| button (see Cleanup and tone). The bar shows the →\| sign and "Let go to shorten" for those 2 s; let go later and it finishes normally. Works for a hold, a quick press and a double tap's second press. |
 | Remembered style | A tone or level change (arrow keys or chips) is remembered for next time: if an app rule applied, that rule is updated (change it in Teams, Teams remembers); otherwise it becomes the new default. Settings › Style › "Remember tone and cleanup changes" turns this off, making changes apply to one dictation only. |
 | 20-minute cap | A dictation is finalised automatically after 20 minutes (configurable 1–180). AssemblyAI bills per session second and caps sessions at 3 h. |
-| Flow bar | A dark pill at the bottom centre of the target window's monitor, never focusable (WS_EX_NOACTIVATE). Three modes (Settings › General): **Full** shows a pulsing dot while recording, the state (Listening, Finishing, Cleaning up, Inserting), a level meter, the live transcript, and tone/level chips that can be clicked with the mouse, and lingers for 1.8 s after a dictation to show "Nothing heard", "Discarded", "cleanup skipped" or "Failed". **Minimal** is a 132×16 px pill containing only the microphone level, red while listening and breathing blue while the text is finished and inserted, gone as soon as the dictation ends. **Hidden** shows nothing. |
-| Chord pressed again while busy | Ignored; the bar flashes. |
+| Flow bar | A dark pill at the bottom centre of the target window's monitor, never focusable (WS_EX_NOACTIVATE). Three modes (Settings › General): **Full** shows a pulsing dot while recording, the state (Listening, Finishing, Cleaning up, Inserting), the level bars, the live transcript, and tone/level chips that can be clicked with the mouse, and lingers for 1.8 s after a dictation to show "Nothing heard", "Discarded", "cleanup skipped" or "Failed". **Minimal** is a 64×28 px pill with only the level bars, gone as soon as the dictation ends. **Hidden** shows nothing. The level bars are the phone's: five white bars on a red pill (amber while offline, breathing blue while the text is finished and inserted), scaled to the room's noise floor and the speaker's own loudness so quiet and loud voices both fill them. The bar window is created hidden at start-up, so the first press does not wait for it to be built. |
+| Chord pressed again while busy | Ignored; the bar flashes and the log says "Hotkey press ignored". |
 
 ## Where the text goes
 
@@ -62,6 +64,14 @@ transcription only. Without an Anthropic key the raw transcript is inserted.
 | Neutral | Register unchanged, contractions as spoken. |
 | Formal | Professional register, expanded contractions, complete sentences. |
 | Casual | Relaxed, contractions allowed, short sentences. |
+
+**Shorten** (Tab while holding the chord) writes the dictation as you would have typed it: fillers, false starts,
+repetition, rambling lead-ins and sections that add nothing go, long-winded phrases are tightened ("I was just
+wondering if you might be able to" → "could you"), and every fact, name, number, date, request, reason and feeling
+stays. Spoken set phrases become their lowercase abbreviations in any tone ("oh my god" → "omg", "by the way" →
+"btw"); clipped words ("evening" → "eve", "tomorrow" → "tmrw") only in Casual. It runs even where the cleanup level
+is None (as Medium), History marks it, and a retry of a shortened dictation shortens again. The prompt is the
+phone's, word for word.
 
 Spoken commands (both in the LLM prompt and in the regex fallback): "new line", "new paragraph", "bullet
 point", "period"/"full stop", "comma", "question mark", "exclamation mark", "colon", "semicolon", "open/close
@@ -159,7 +169,7 @@ Tabs: **General** (Flow bar mode, autostart, update check, GitHub token for a pr
 language codes), **API** (DPAPI-encrypted AssemblyAI and Anthropic keys, "Test keys" reports AssemblyAI and every model of
 the cleanup chain separately, speech model, cleanup endpoint, model and fallbacks), **Hotkey** (chord recorder,
 which only watches the chord while it has focus; accept injected keys), **Audio** (device picker with live meter,
-keep the microphone ready; a chosen microphone that is not connected falls back to the default one), **Style**
+keep the microphone ready, keep it listening; a chosen microphone that is not connected falls back to the default one), **Style**
 (default tone and level, remember changes), **Dictionary**, **App rules**, **History & privacy**. Save writes only
 what was changed in the window, so terms, remembered styles and use counts changed meanwhile are kept.
 
@@ -168,10 +178,13 @@ what was changed in the window, so terms, remembered styles and use counts chang
 - A three-step wizard (AssemblyAI and Anthropic keys with test, microphone meter, hotkey test with a Ctrl+Alt
   alternative) runs on first start or when no AssemblyAI key is configured. The hotkey test only watches the chord:
   nothing is recorded, uploaded, pasted or stored.
-- Autostart is on by default. An installed build re-registers the per-user Run key (launching
-  `DictationApp.exe --minimized`) every time it starts, so after installing once the app is simply there in the
-  tray after every sign-in; no terminal, no shortcut. Development builds only register when the Settings
-  checkbox is saved.
+- Autostart is on by default. An installed build re-registers a per-user Task Scheduler logon task, "DictationApp
+  autostart (<user>)" (launching `DictationApp.exe --minimized`), every time it starts, so after installing once
+  the app is simply there in the tray after every sign-in; no terminal, no shortcut. The task starts it as you sign
+  in; the Run key it replaces made Windows hold it back 16–31 s, and a press before then did nothing. The task never
+  stops the app, also runs on battery, and runs it at normal priority; if Task Scheduler refuses, the Run key is used
+  instead. An older version's Run key entry is moved to the task, and uninstalling removes both. Development builds
+  only register when the Settings checkbox is saved.
 - Updates (installed builds only): the app checks GitHub Releases 45 s after start and then daily, and the
   tray menu's "Check for updates…" checks on demand. A newer release is downloaded straight away (a toast says
   so) and a "Restart to update to x.y.z" entry appears in the tray menu. Choose it to apply immediately, or do

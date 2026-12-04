@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Threading.Channels;
 using DictationApp.Core.Abstractions;
+using DictationApp.Core.Audio;
 using DictationApp.Core.Cleanup;
 using DictationApp.Core.Dictionary;
 using DictationApp.Core.History;
@@ -89,6 +90,9 @@ public sealed class DictationOrchestrator : BackgroundService
     private readonly Channel<ControlEvent> _events = Channel.CreateUnbounded<ControlEvent>(new UnboundedChannelOptions { SingleReader = true });
     private readonly SemaphoreSlim _replayGate = new(1, 1);
     private readonly HashSet<string> _reportedCleanupProblems = [];
+
+    /// <summary>One for the microphone, so each dictation's bars start from the speaking level the last one learned.</summary>
+    private readonly LevelMeter _levels = new();
 
     // Clipboard writers take turns (a paste with its snapshot and restore, Re-insert, a Retry's copy), so one can never
     // restore the clipboard over another's text.
@@ -263,7 +267,7 @@ public sealed class DictationOrchestrator : BackgroundService
                 return RetryResult.GiveUp;
             }
 
-            var request = new PostProcessRequest(record.Level, record.Tone, KeytermsSelector.Select(settings.Dictionary), record.ProcessName ?? string.Empty, record.Url, null, PauseMarkedTranscript: transcript.PauseMarkedText);
+            var request = new PostProcessRequest(ShortenedLevel(record.Level, record.Shortened), record.Tone, KeytermsSelector.Select(settings.Dictionary), record.ProcessName ?? string.Empty, record.Url, null, PauseMarkedTranscript: transcript.PauseMarkedText, Concise: record.Shortened);
             var result = await _postProcessor.ProcessAsync(transcript.Text, request, token).ConfigureAwait(false);
             ReportCleanupProblem(result);
 
@@ -436,6 +440,7 @@ public sealed class DictationOrchestrator : BackgroundService
         _hotkeys.ChordUp += OnChordUp;
         _hotkeys.EscapePressed += OnEscape;
         _hotkeys.ArrowPressed += OnArrow;
+        _hotkeys.ShortenPressed += OnShortenPressed;
         _hotkeys.KeyTyped += OnKeyTyped;
         _hub.ToneOverrideRequested += OnToneOverride;
         _hub.LevelOverrideRequested += OnLevelOverride;
@@ -474,6 +479,7 @@ public sealed class DictationOrchestrator : BackgroundService
             _hotkeys.ChordUp -= OnChordUp;
             _hotkeys.EscapePressed -= OnEscape;
             _hotkeys.ArrowPressed -= OnArrow;
+            _hotkeys.ShortenPressed -= OnShortenPressed;
             _hotkeys.KeyTyped -= OnKeyTyped;
             _hub.ToneOverrideRequested -= OnToneOverride;
             _hub.LevelOverrideRequested -= OnLevelOverride;
@@ -503,6 +509,7 @@ public sealed class DictationOrchestrator : BackgroundService
                 {
                     if (_retrying)
                     {
+                        _logger.LogInformation("Hotkey press ignored: a retry is streaming");
                         _hub.Flash(); // a Retry is streaming (see _startLock)
                     }
                     else if (_machine.IsIdle || _session is { ReleasedAsTap: true })
@@ -531,6 +538,8 @@ public sealed class DictationOrchestrator : BackgroundService
                     }
                     else
                     {
+                        // Logged so a press that "did nothing" can be told apart from one the hook never saw.
+                        _logger.LogInformation("Hotkey press ignored: busy ({State})", _machine.State);
                         _machine.Fire(DictationTrigger.ChordDown); // ignored + flash
                     }
                 }
@@ -549,10 +558,21 @@ public sealed class DictationOrchestrator : BackgroundService
 
                 break;
             case ControlKind.ChordUp:
-                _session?.Release(ev.Release == ChordRelease.Tap);
+                _session?.Release(ev.Release == ChordRelease.Tap, ev.Release == ChordRelease.Shorten);
                 break;
             case ControlKind.Escape:
                 _session?.Escape();
+                break;
+            case ControlKind.ShortenPressed:
+                if (_session is { } sh && _machine.State is DictationState.Arming or DictationState.Recording)
+                {
+                    // The bar says that letting go now shortens, for as long as the hotkey service would count it so.
+                    var until = _time.GetUtcNow() + HotkeyTiming.ShortenWindow;
+                    sh.ShortenHintUntil = until;
+                    PublishSession(sh, _machine.State, null);
+                    _ = ClearShortenHintAsync(sh, until);
+                }
+
                 break;
             case ControlKind.Arrow:
                 if (_session is { } s && _machine.State is DictationState.Arming or DictationState.Recording)
@@ -676,9 +696,10 @@ public sealed class DictationOrchestrator : BackgroundService
                 activeSink.Write(copy.Pcm16.Span);
                 session.Frames.Writer.TryWrite(copy);
                 session.OnFrame(copy);
+                session.LastLevel = _levels.Add(copy.Peak);
                 if (Publishes(session))
                 {
-                    _hub.Update(s => s with { Level = copy.Peak });
+                    _hub.Update(s => s with { Level = session.LastLevel });
                 }
             };
             capture.Faulted += session.Fault;
@@ -900,8 +921,9 @@ public sealed class DictationOrchestrator : BackgroundService
             PublishSession(session, DictationState.PostProcessing, "Cleaning up");
             record.Tone = session.Tone;
             record.Level = session.Level;
+            record.Shortened = session.Shorten;
             var keyterms = KeytermsSelector.Select(settings.Dictionary);
-            var request = new PostProcessRequest(session.Level, session.Tone, keyterms, session.Context.ProcessName, session.Context.Url, session.Rule.Hint, PauseMarkedTranscript: session.Assembler.PauseMarkedText);
+            var request = new PostProcessRequest(ShortenedLevel(session.Level, session.Shorten), session.Tone, keyterms, session.Context.ProcessName, session.Context.Url, session.Rule.Hint, PauseMarkedTranscript: session.Assembler.PauseMarkedText, Concise: session.Shorten);
             var result = await _postProcessor.ProcessAsync(rawText, request, ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
             session.Mark("cleanup");
@@ -909,7 +931,7 @@ public sealed class DictationOrchestrator : BackgroundService
             record.CleanedText = result.Applied ? result.Text : string.Empty;
             record.LlmModel = result.Model;
             record.FailureReason = result.Applied ? null : result.FailureReason;
-            var badge = result.Applied || !PostProcessorRouter.NeedsLlm(session.Level, session.Tone) ? null : "cleanup skipped";
+            var badge = result.Applied || (!PostProcessorRouter.NeedsLlm(session.Level, session.Tone) && !session.Shorten) ? null : "cleanup skipped";
             _machine.Fire(DictationTrigger.PostProcessed);
 
             // 6. Inserting. Re-verify the foreground window; keep the tone chosen at the start.
@@ -1309,6 +1331,7 @@ public sealed class DictationOrchestrator : BackgroundService
         record.RawTranscript = session.Assembler.FinalText;
         record.Tone = session.Tone;
         record.Level = session.Level;
+        record.Shortened = session.Shorten;
         record.DurationMs = (int)session.AudioDuration.TotalMilliseconds;
         if (session.Connections > 0)
         {
@@ -1424,6 +1447,7 @@ public sealed class DictationOrchestrator : BackgroundService
             record.RawTranscript = session.Assembler.FinalText;
             record.Tone = session.Tone;
             record.Level = session.Level;
+            record.Shortened = session.Shorten;
             record.DurationMs = (int)session.AudioDuration.TotalMilliseconds;
             record.UpdatedAt = _time.GetUtcNow();
             if ((record.AudioPath is not null || !string.IsNullOrWhiteSpace(record.RawTranscript)) && await SaveRecordAsync(record).ConfigureAwait(false) && record.AudioPath is not null)
@@ -1472,6 +1496,7 @@ public sealed class DictationOrchestrator : BackgroundService
 
         record.Tone = session.Tone;
         record.Level = session.Level;
+        record.Shortened = session.Shorten;
         record.DurationMs = (int)session.AudioDuration.TotalMilliseconds;
         record.UpdatedAt = _time.GetUtcNow();
         if (!_machine.IsIdle)
@@ -1822,9 +1847,12 @@ public sealed class DictationOrchestrator : BackgroundService
     {
         if (Publishes(session))
         {
-            _hub.Publish(new DictationStatus(state, session.Assembler.LiveText, session.LastPeak, session.Tone, session.Level, badge, session.StartedAt, session.Context.ProcessName, _hotkeys.Enabled, session.Offline));
+            _hub.Publish(new DictationStatus(state, session.Assembler.LiveText, session.LastLevel, session.Tone, session.Level, badge, session.StartedAt, session.Context.ProcessName, _hotkeys.Enabled, session.Offline, _time.GetUtcNow() < session.ShortenHintUntil));
         }
     }
+
+    /// <summary>Shortening is a cleanup in its own right: at level None it still runs, with the pauses marked as at Medium.</summary>
+    private static CleanupLevel ShortenedLevel(CleanupLevel level, bool shorten) => shorten && level == CleanupLevel.None ? CleanupLevel.Medium : level;
 
     /// <summary>A session's closing Idle, unless a newer press has replaced it (see <see cref="Publishes"/>).</summary>
     private void PublishIdle(DictationSession session, string? badge)
@@ -1941,6 +1969,26 @@ public sealed class DictationOrchestrator : BackgroundService
 
     private void OnArrow(ArrowDirection direction) => _events.Writer.TryWrite(new ControlEvent(ControlKind.Arrow, direction));
 
+    private void OnShortenPressed() => _events.Writer.TryWrite(new ControlEvent(ControlKind.ShortenPressed));
+
+    /// <summary>Takes the "let go to shorten" hint off the bar once its window has passed, unless Tab renewed it.</summary>
+    private async Task ClearShortenHintAsync(DictationSession session, DateTimeOffset until)
+    {
+        try
+        {
+            await Task.Delay(HotkeyTiming.ShortenWindow, _time).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            return;
+        }
+
+        if (session.ShortenHintUntil == until && _machine.State is DictationState.Arming or DictationState.Recording && ReferenceEquals(_session, session))
+        {
+            PublishSession(session, _machine.State, null);
+        }
+    }
+
     /// <summary>
     /// The user pressed a key in <paramref name="window"/>: the memory of what is before the caret there follows it.
     /// Without this, a chat box whose caret cannot be read got a leading space after a message was sent with Enter,
@@ -1963,6 +2011,7 @@ public sealed class DictationOrchestrator : BackgroundService
         ToneOverride,
         LevelOverride,
         SimulatedStart,
+        ShortenPressed,
     }
 
     private sealed record ControlEvent(ControlKind Kind, ArrowDirection? Arrow = null, Tone? Tone = null, CleanupLevel? Level = null, string? WavPath = null, ChordRelease Release = ChordRelease.Hold);
@@ -2020,6 +2069,9 @@ public sealed class DictationOrchestrator : BackgroundService
 
         public float LastPeak { get; private set; }
 
+        /// <summary>The level bars' height for the latest frame, from the orchestrator's <see cref="LevelMeter"/>.</summary>
+        public float LastLevel { get; set; }
+
         public float MaxPeak { get; private set; }
 
         public int FrameCount { get; private set; }
@@ -2056,11 +2108,18 @@ public sealed class DictationOrchestrator : BackgroundService
         /// <summary>True when the first release of this session was a lone tap (the dictation is being cancelled).</summary>
         public bool ReleasedAsTap => Volatile.Read(ref _releaseKind) == 1;
 
+        /// <summary>Finished shortened (Tab while holding the chord): the cleanup cuts what speaking added, keeping every detail.</summary>
+        public bool Shorten { get; private set; }
+
+        /// <summary>Until when the bar says that letting go shortens (Tab was pressed while holding the chord).</summary>
+        public DateTimeOffset ShortenHintUntil { get; set; }
+
         /// <summary>The first release decides; later ones (a stray key-up, the tray) change nothing.</summary>
-        public void Release(bool tap = false)
+        public void Release(bool tap = false, bool shorten = false)
         {
             if (Interlocked.CompareExchange(ref _releaseKind, tap ? 1 : 0, -1) == -1)
             {
+                Shorten = shorten && !tap;
                 _released.TrySetResult();
             }
         }

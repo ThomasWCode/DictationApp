@@ -26,7 +26,7 @@ $releaseDir = Join-Path $root "artifacts/releases"
 Write-Host "Publishing $Configuration/$Runtime (self-contained: $($SelfContained.IsPresent))..."
 dotnet publish (Join-Path $root "src/DictationApp/DictationApp.csproj") `
     -c $Configuration -r $Runtime --self-contained:$($SelfContained.IsPresent) `
-    -p:Version=$Version -p:DebugType=embedded -o $publishDir
+    -p:Version=$Version -p:DebugType=embedded -p:PublishReadyToRun=true -o $publishDir
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed" }
 
 if (-not (Get-Command vpk -ErrorAction SilentlyContinue)) {

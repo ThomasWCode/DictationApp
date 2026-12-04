@@ -41,9 +41,10 @@
         <DockPanel Grid.Row="0" LastChildFill="True">
           <Ellipse x:Name="Dot" DockPanel.Dock="Left" Width="10" Height="10" Margin="0,0,8,0" VerticalAlignment="Center" Fill="{StaticResource RecordingBrush}" />
           <TextBlock DockPanel.Dock="Left" Text="{Binding StateText}" Foreground="{StaticResource BarTextBrush}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,12,0" />
-          <Border DockPanel.Dock="Right" Width="90" Height="6" CornerRadius="3" Background="#22FFFFFF" VerticalAlignment="Center" HorizontalAlignment="Right">
-            <Border HorizontalAlignment="Left" CornerRadius="3" Background="{StaticResource AccentBrush}" Width="{Binding Level, Converter={StaticResource LevelToWidth}, ConverterParameter=90}" />
-          </Border>
+          <overlay:LevelBars DockPanel.Dock="Right" Width="46" Height="22" VerticalAlignment="Center" HorizontalAlignment="Right"
+                             Level="{Binding Level}" Busy="{Binding IsBusy}" Offline="{Binding Offline}" Active="{Binding IsActive}" />
+          <overlay:ShortenGlyph DockPanel.Dock="Right" Width="22" Height="22" Margin="0,0,6,0" VerticalAlignment="Center"
+                                Visibility="{Binding Shortening, Converter={StaticResource BoolToVisibility}}" />
           <TextBlock Text="" />
         </DockPanel>
 
@@ -114,31 +115,22 @@
               </DataTemplate>
             </ItemsControl.ItemTemplate>
           </ItemsControl>
-          <TextBlock Text="  ←→ tone  ↑↓ cleanup  Esc discard" Foreground="#77FFFFFF" FontSize="11" VerticalAlignment="Center" Margin="8,0,0,0" />
+          <TextBlock Text="  ←→ tone  ↑↓ cleanup  Tab shorten  Esc discard" Foreground="#77FFFFFF" FontSize="11" VerticalAlignment="Center" Margin="8,0,0,0" />
         </StackPanel>
       </Grid>
     </Border>
 
-    <!-- Minimal bar: only the microphone level -->
-    <Border x:Name="MiniRoot" Visibility="Collapsed" Background="{StaticResource BarBackgroundBrush}" CornerRadius="8" Padding="6,4" Margin="10"
-            BorderThickness="1" BorderBrush="#33FFFFFF" Width="132" Height="16">
+    <!-- Minimal bar: only the microphone level, as the phone's level bars -->
+    <Border x:Name="MiniRoot" Visibility="Collapsed" Margin="10">
       <Border.Effect>
         <DropShadowEffect BlurRadius="10" ShadowDepth="1" Opacity="0.4" />
       </Border.Effect>
-      <Border CornerRadius="3" Background="#22FFFFFF" Height="6" VerticalAlignment="Center">
-        <Border x:Name="MiniFill" HorizontalAlignment="Left" CornerRadius="3" Width="{Binding Level, Converter={StaticResource LevelToWidth}, ConverterParameter=118}">
-          <Border.Style>
-            <Style TargetType="Border">
-              <Setter Property="Background" Value="{StaticResource RecordingBrush}" />
-              <Style.Triggers>
-                <DataTrigger Binding="{Binding IsBusy}" Value="True">
-                  <Setter Property="Background" Value="{StaticResource AccentBrush}" />
-                </DataTrigger>
-              </Style.Triggers>
-            </Style>
-          </Border.Style>
-        </Border>
-      </Border>
+      <StackPanel Orientation="Horizontal">
+        <overlay:LevelBars x:Name="MiniBars" Width="64" Height="28"
+                           Level="{Binding Level}" Busy="{Binding IsBusy}" Offline="{Binding Offline}" Active="{Binding IsActive}" />
+        <overlay:ShortenGlyph Width="26" Height="26" Margin="5,0,0,0" VerticalAlignment="Center"
+                              Visibility="{Binding Shortening, Converter={StaticResource BoolToVisibility}}" />
+      </StackPanel>
     </Border>
   </Grid>
 </Window>

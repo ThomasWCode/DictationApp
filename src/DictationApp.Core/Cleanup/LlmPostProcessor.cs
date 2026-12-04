@@ -154,7 +154,7 @@ public sealed class LlmPostProcessor : ITextPostProcessor
             !string.Equals(marked, rawTranscript, StringComparison.Ordinal) &&
             !rawTranscript.Contains(TranscriptAssembler.PauseMarker, StringComparison.OrdinalIgnoreCase) ? marked : rawTranscript;
         var pauseMarkers = !ReferenceEquals(input, rawTranscript);
-        var systemPrompt = PromptBuilder.BuildSystemPrompt(new PromptContext(request.Level, request.Tone, request.Keyterms, request.AppName, request.Url, request.AppHint, pauseMarkers));
+        var systemPrompt = PromptBuilder.BuildSystemPrompt(new PromptContext(request.Level, request.Tone, request.Keyterms, request.AppName, request.Url, request.AppHint, pauseMarkers, request.Concise));
 
         using var total = CancellationTokenSource.CreateLinkedTokenSource(ct);
         using var totalTimer = CancelAfter(total, TotalTimeout);
@@ -187,7 +187,7 @@ public sealed class LlmPostProcessor : ITextPostProcessor
                 }
 
                 // Markers removed first, so the checks see exactly the text that would be inserted.
-                var validation = OutputValidator.Validate(rawTranscript, pauseMarkers ? TranscriptAssembler.RemovePauseMarkers(content) : content);
+                var validation = OutputValidator.Validate(rawTranscript, pauseMarkers ? TranscriptAssembler.RemovePauseMarkers(content) : content, request.Concise);
                 if (!validation.IsValid)
                 {
                     attempts.Add($"{model}:invalid-{validation.Reason}");
@@ -200,7 +200,8 @@ public sealed class LlmPostProcessor : ITextPostProcessor
                 var cacheWrite = (int)(message.Usage.CacheCreationInputTokens ?? 0);
                 Volatile.Write(ref _lastCallTicks, _time.GetTimestamp());
                 _logger.LogInformation("LLM cleanup via {Model} in {Elapsed} ms (level={Level}, tone={Tone}, pauses={Pauses}, stop={Stop}, tokens={Prompt}+{Completion}, cache read {Read} write {Write})", model, sw.ElapsedMilliseconds, request.Level, request.Tone, pauseMarkers, stop ?? "none", message.Usage.InputTokens, message.Usage.OutputTokens, cacheRead, cacheWrite);
-                return new PostProcessResult(validation.Text, true, model, null, (int)message.Usage.InputTokens, (int)message.Usage.OutputTokens, configurationProblem, cacheRead, cacheWrite);
+                var text = request.Concise ? PromptBuilder.LowercaseAbbreviations(validation.Text, request.Keyterms) : validation.Text;
+                return new PostProcessResult(text, true, model, null, (int)message.Usage.InputTokens, (int)message.Usage.OutputTokens, configurationProblem, cacheRead, cacheWrite);
             }
             catch (AnthropicApiException ex)
             {

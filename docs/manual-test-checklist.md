@@ -49,7 +49,13 @@ runs the whole pipeline with a WAV in place of the microphone and pastes into wh
 | Double-tap toggle mode | Tap twice starts (words spoken right after the second tap are kept), tap once stops | |
 | Tray "Start dictation" | Runs hands-free: Esc discards, the chord or "Stop dictation" stops | |
 | 5-minute dictation | Many turns concatenated in order; nothing lost at release | |
-| Chord pressed again mid-dictation | Bar flashes; ignored | |
+| Chord pressed again mid-dictation | Bar flashes; ignored; log says "Hotkey press ignored" | |
+| Tab while holding, let go within 2 s | Bar shows →\| and "Let go to shorten"; the inserted text is shortened; History marks it | |
+| Tab while holding, let go after 2 s | The hint goes after 2 s; the text is not shortened; Tab never reaches the app | |
+| Tab on a quick press (under 300 ms) | Shortened, not cancelled as a tap | |
+| "Keep the microphone listening" on, dictate after 10 s idle | The first word is kept; Windows shows the microphone in use | |
+| Same, another app records meanwhile (Voice Recorder) | Both record | |
+| Same, an hour after the last dictation | The microphone indicator goes; the next dictation still starts | |
 | Pause hotkey (tray) | Chord does nothing until unpaused | |
 | First-run wizard hotkey step | "Detected!" then "It works. Nothing was recorded."; no history record, no clipboard change | |
 | Settings chord recorder | Pressing the current chord in the box records it and starts no dictation | |
@@ -61,6 +67,8 @@ runs the whole pipeline with a WAV in place of the microphone and pastes into wh
 | Case | Expected | Result |
 |---|---|---|
 | Bar never steals focus | Caret stays in target while bar visible | |
+| First press after start-up | The bar is on screen as the chord goes down (log: "Flow bar on screen … ms after the press") | |
+| Level bars, quiet and loud speech | The five bars move with the voice and reach most of the height for both | |
 | Click tone/level chip with mouse | Chip highlights; applies to this dictation only | |
 | "cleanup skipped" badge | Shown when LLM gateway fails; raw text inserted | |
 | "Nothing heard" badge | Silent dictation; no history record, no WAV left behind | |
@@ -94,6 +102,7 @@ runs the whole pipeline with a WAV in place of the microphone and pastes into wh
 | Mic blocked in Settings > Privacy | Toast with link to ms-settings:privacy-microphone | |
 | Mic muted / silent | Toast "No sound from microphone" after 2 s | |
 | Fresh install (Setup.exe) | Installs to %LOCALAPPDATA%, first-run wizard shown | |
-| Autostart on | Run key present; app starts minimised at sign-in | |
+| Autostart on | Task "DictationApp autostart (<user>)" present, no Run key entry; app is in the tray as soon as you sign in | |
+| App priority | Task Manager › Details: DictationApp at Normal priority, no Efficiency mode leaf | |
 | v+1 release | Update downloaded; applied on restart | |
-| Uninstall | Run key removed | |
+| Uninstall | Logon task and Run key entry removed | |

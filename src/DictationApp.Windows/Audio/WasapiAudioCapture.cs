@@ -155,11 +155,16 @@ public sealed class WasapiAudioCapture : IAudioCapture
         _pipeline = new Pcm16Pipeline(prepared.Format);
         _stopWarm = false;
         _warmHealthy = true;
-        prepared.Client.Start();
+        if (!prepared.Running)
+        {
+            prepared.Client.Start();
+            prepared.Running = true;
+        }
+
         IsRunning = true;
         _warmThread = new Thread(() => WarmCaptureLoop(prepared)) { IsBackground = true, Priority = ThreadPriority.AboveNormal, Name = "mic-capture" };
         _warmThread.Start();
-        _logger.LogDebug("WASAPI capture started on {Device} (prepared client, {Format})", prepared.Name, prepared.Format);
+        _logger.LogDebug("WASAPI capture started on {Device} (prepared client{Listening}, {Format})", prepared.Name, prepared.PreRollAudio is { } pre ? $", listening, {pre.Length * 1000 / prepared.Format.AverageBytesPerSecond} ms before the press" : string.Empty, prepared.Format);
     }
 
     /// <summary>The same packet loop as NAudio's WasapiCapture, on a client that outlives this capture.</summary>
@@ -169,6 +174,13 @@ public sealed class WasapiAudioCapture : IAudioCapture
         var buffer = new byte[Math.Max(bytesPerFrame, prepared.Format.AverageBytesPerSecond / 5)];
         try
         {
+            // The microphone was listening: what it heard just before the press comes first.
+            if (prepared.PreRollAudio is { Length: > 0 } preRoll)
+            {
+                Emit(preRoll, preRoll.Length);
+            }
+
+            prepared.PreRollAudio = null;
             while (true)
             {
                 prepared.BufferReady.WaitOne(100);
@@ -259,9 +271,17 @@ public sealed class WasapiAudioCapture : IAudioCapture
 
         try
         {
-            // Stopped and reset, but still initialised: the next dictation starts instantly.
-            prepared.Client.Stop();
-            prepared.Client.Reset();
+            if (healthy && _warm?.KeepsListening == true)
+            {
+                // Left running: the microphone keeps listening for the next dictation.
+            }
+            else
+            {
+                // Stopped and reset, but still initialised: the next dictation starts instantly.
+                prepared.Client.Stop();
+                prepared.Client.Reset();
+                prepared.Running = false;
+            }
         }
         catch (Exception ex)
         {

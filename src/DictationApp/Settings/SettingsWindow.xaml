@@ -141,6 +141,9 @@
           <TextBlock Text="Start-up" Style="{StaticResource Heading}" Margin="0,18,0,8" />
           <CheckBox Content="Keep the microphone ready so recording starts the moment you press the hotkey" IsChecked="{Binding KeepMicrophoneReady}" />
           <TextBlock Style="{StaticResource Hint}" Text="Opening some microphones (Intel Smart Sound and other DSP microphones) takes up to a second, which cut off the first words. With this on, the microphone is opened once and only started when you dictate; Windows shows it as in use only while you dictate. Turn it off if another app needs the microphone exclusively." />
+          <CheckBox Content="Keep the microphone listening for an hour after each dictation" Margin="0,10,0,0"
+                    IsChecked="{Binding KeepMicrophoneListening}" IsEnabled="{Binding KeepMicrophoneReady}" />
+          <TextBlock Style="{StaticResource Hint}" Text="Some microphones still take a quarter of a second to power up when a dictation starts, which can cut off the first word. With this on, the microphone keeps running for an hour after each dictation and after Windows starts, and each dictation also gets the moment before you pressed the hotkey. Nothing is sent or saved until you press it. Other apps can use the microphone meanwhile, but Windows shows it as in use." />
         </StackPanel>
       </TabItem>
 

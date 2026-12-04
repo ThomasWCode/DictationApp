@@ -8,7 +8,8 @@ public sealed record PostProcessRequest(
     string? Url,
     string? AppHint,
     string? ModelOverride = null,
-    string? PauseMarkedTranscript = null);
+    string? PauseMarkedTranscript = null,
+    bool Concise = false);
 
 /// <param name="ConfigurationProblem">
 /// A settings problem that will recur on every dictation (rejected key, a model the key may not use, an unknown or
@@ -43,13 +44,13 @@ public sealed class PassthroughPostProcessor : ITextPostProcessor
         Task.FromResult(PostProcessResult.Passthrough(SpokenCommandNormaliser.Normalise(rawTranscript)));
 }
 
-/// <summary>Sends None+Neutral to the passthrough (no network call) and everything else to the LLM.</summary>
+/// <summary>Sends None+Neutral to the passthrough (no network call) and everything else, shortening included, to the LLM.</summary>
 public sealed class PostProcessorRouter(PassthroughPostProcessor passthrough, LlmPostProcessor llm) : ITextPostProcessor
 {
     public static bool NeedsLlm(CleanupLevel level, Tone tone) => level != CleanupLevel.None || tone != Tone.Neutral;
 
     public Task<PostProcessResult> ProcessAsync(string rawTranscript, PostProcessRequest request, CancellationToken ct) =>
-        NeedsLlm(request.Level, request.Tone)
+        NeedsLlm(request.Level, request.Tone) || request.Concise
             ? llm.ProcessAsync(rawTranscript, request, ct)
             : passthrough.ProcessAsync(rawTranscript, request, ct);
 

@@ -23,6 +23,9 @@ namespace DictationApp.Windows.Hotkey;
 /// stops it. A lone tap is only reported (<see cref="ChordRelease.Tap"/>, the orchestrator cancels it) once the
 /// window has passed without a second press, so a double tap is a single dictation whose microphone has been running
 /// since the first press. Hands-free mode swallows only Escape (discard); other keys pass through.</item>
+/// <item><b>Shorten</b>: Tab pressed while the chord is held, then the chord let go within
+/// <see cref="HotkeyTiming.ShortenWindow"/> of it (<see cref="ChordRelease.Shorten"/>), whether the press was a hold, a
+/// tap or a double tap's second press. Let go later, it is an ordinary release.</item>
 /// </list>
 /// A hands-free dictation can also end without a key press (the time cap, a network fault), so the service watches
 /// the <see cref="DictationStatusHub"/>: once the dictation stops recording the flag is dropped, so Escape reaches the
@@ -56,6 +59,7 @@ public sealed class HotkeyService : IHotkeyService, IDisposable
     private bool _winConsumed;        // Win was combined with a non-chord key; leave it to Windows
     private bool _suppressedThisPress;
     private long _pressedAt;
+    private long _tabAt = -1;         // when Tab went down during the current hold (-1: not pressed)
 
     // Guarded by _sync: shared with the status hub callbacks, the double-tap timer and the tray.
     private bool _toggledOn;          // hands-free dictation running (double tap or tray)
@@ -83,6 +87,8 @@ public sealed class HotkeyService : IHotkeyService, IDisposable
     public event Action? EscapePressed;
 
     public event Action<ArrowDirection>? ArrowPressed;
+
+    public event Action? ShortenPressed;
 
     public event Action<nint, TypedKey, char?>? KeyTyped;
 
@@ -275,6 +281,10 @@ public sealed class HotkeyService : IHotkeyService, IDisposable
             case HotkeyChord.VkDown:
                 Raise(() => ArrowPressed?.Invoke(ArrowDirection.Down));
                 return true;
+            case HotkeyChord.VkTab:
+                _tabAt = Clock();
+                Raise(ShortenPressed);
+                return true;
             default:
                 // Swallow everything else so Win+Ctrl+D / Win+Ctrl+Left etc. cannot fire mid-dictation.
                 return true;
@@ -375,6 +385,7 @@ public sealed class HotkeyService : IHotkeyService, IDisposable
                 return;
             }
 
+            _tabAt = -1;
             if (_pendingTap is not null)
             {
                 // Second press within the double-tap window: the first press's dictation is still running and simply
@@ -414,15 +425,26 @@ public sealed class HotkeyService : IHotkeyService, IDisposable
             return;
         }
 
-        var held = Clock() - _pressedAt;
+        var now = Clock();
+        var held = now - _pressedAt;
         _holding = false;
         var tap = held < TapThreshold.TotalMilliseconds;
+        var shorten = _tabAt >= 0 && now - _tabAt <= HotkeyTiming.ShortenWindow.TotalMilliseconds;
+        _tabAt = -1;
         lock (_sync)
         {
             if (_pressRejected)
             {
                 // The orchestrator was busy and started nothing for this press: nothing to end or latch.
                 _secondPress = false;
+                return;
+            }
+
+            if (shorten)
+            {
+                // Tab asked for it: the dictation finishes shortened, whatever kind of press this was.
+                _secondPress = false;
+                Raise(() => ChordUp?.Invoke(ChordRelease.Shorten));
                 return;
             }
 

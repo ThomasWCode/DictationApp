@@ -33,7 +33,7 @@ src/DictationApp.Windows     net8.0-windows class library
   Focus/          FocusedEditableDetector, ElevationProbe, ForegroundContextProvider
   Insertion/      ClipboardService, ClipboardPasteInserter
   Security/       DpapiSecretStore
-  Startup/        RunKeyAutostart
+  Startup/        Autostart (logon task, Run key fallback), ScheduledTaskAutostart, RunKeyAutostart, ProcessResponsiveness
 src/DictationApp             net8.0-windows WPF WinExe
   Program.cs, App.xaml(.cs), HostFactory, Shell, Cli/CommandLine
   Tray/TrayIcon, Overlay/FlowBar*, Settings/Settings*, History/History*, FirstRun/FirstRun*,

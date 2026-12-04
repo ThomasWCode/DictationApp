@@ -79,6 +79,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     // History & privacy
     [ObservableProperty] private bool _storeAudio;
     [ObservableProperty] private bool _keepMicrophoneReady;
+    [ObservableProperty] private bool _keepMicrophoneListening;
     [ObservableProperty] private RetentionPolicy _historyRetention;
     [ObservableProperty] private RetentionPolicy _audioRetention;
     [ObservableProperty] private string _historyStatus = string.Empty;
@@ -137,7 +138,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     {
         FlowBarMode = s.FlowBarMode;
         HasGitHubToken = Decrypts(s.GitHubTokenProtected);
-        Autostart = RunKeyAutostart.IsEnabled() || s.Autostart;
+        Autostart = global::DictationApp.Windows.Startup.Autostart.IsEnabled() || s.Autostart;
         CheckForUpdates = s.CheckForUpdates;
         MaxDictationMinutes = s.MaxDictationMinutes;
         LanguageCodes = s.LanguageCodes ?? string.Empty;
@@ -155,6 +156,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         RememberStyleChanges = s.RememberStyleChanges;
         StoreAudio = s.StoreAudio;
         KeepMicrophoneReady = s.KeepMicrophoneReady;
+        KeepMicrophoneListening = s.KeepMicrophoneListening;
         HistoryRetention = s.HistoryRetention;
         AudioRetention = s.AudioRetention;
         Dictionary.Clear();
@@ -264,6 +266,7 @@ public sealed partial class SettingsViewModel : ObservableObject
                 s.RememberStyleChanges = RememberStyleChanges;
                 s.StoreAudio = StoreAudio;
                 s.KeepMicrophoneReady = KeepMicrophoneReady;
+                s.KeepMicrophoneListening = KeepMicrophoneListening;
                 s.HistoryRetention = HistoryRetention;
                 s.AudioRetention = AudioRetention;
                 edits.ApplyTo(s); // default tone and level, hotkey, dictionary terms and app rules
@@ -271,7 +274,7 @@ public sealed partial class SettingsViewModel : ObservableObject
 
             try
             {
-                RunKeyAutostart.Set(Autostart, Environment.ProcessPath ?? string.Empty);
+                global::DictationApp.Windows.Startup.Autostart.Set(Autostart, Environment.ProcessPath ?? string.Empty);
             }
             catch (Exception ex)
             {

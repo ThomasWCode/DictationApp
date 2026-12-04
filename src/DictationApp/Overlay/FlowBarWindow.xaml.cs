@@ -6,6 +6,7 @@ using System.Windows.Threading;
 using DictationApp.Core.Session;
 using DictationApp.Core.Settings;
 using DictationApp.Windows.Native;
+using Microsoft.Extensions.Logging;
 
 namespace DictationApp.Overlay;
 
@@ -13,6 +14,12 @@ namespace DictationApp.Overlay;
 /// Bottom-centre overlay that never takes keyboard focus (WS_EX_NOACTIVATE). Three modes: the full bar
 /// (state, live text, chips), a minimal pill showing only the microphone level, or hidden. The full bar
 /// lingers briefly after a dictation so the user can read "Nothing heard" or "cleanup skipped".
+/// <para>
+/// It must be on screen the moment the chord goes down. The window is made at start-up (off screen and transparent), so
+/// the first press does not pay for its HWND, layered surface, visual tree and first render; status changes jump the
+/// dispatcher queue; and the level updates that arrive ten times a second only move the bars, without placing or showing
+/// the window again.
+/// </para>
 /// </summary>
 public partial class FlowBarWindow : Window
 {
@@ -21,16 +28,20 @@ public partial class FlowBarWindow : Window
     private readonly FlowBarViewModel _viewModel;
     private readonly DictationStatusHub _hub;
     private readonly ISettingsStore _settings;
+    private readonly ILogger<FlowBarWindow> _logger;
     private readonly DispatcherTimer _hideTimer;
     private nint _targetWindow;
     private bool _attached;
     private FlowBarMode _appliedMode = FlowBarMode.Full;
+    private DictationState _lastState = DictationState.Idle;
+    private DateTimeOffset? _pressAt;
 
-    public FlowBarWindow(FlowBarViewModel viewModel, DictationStatusHub hub, ISettingsStore settings)
+    public FlowBarWindow(FlowBarViewModel viewModel, DictationStatusHub hub, ISettingsStore settings, ILogger<FlowBarWindow> logger)
     {
         _viewModel = viewModel;
         _hub = hub;
         _settings = settings;
+        _logger = logger;
         DataContext = viewModel;
         InitializeComponent();
         _hideTimer = new DispatcherTimer(DispatcherPriority.Normal, Dispatcher) { Interval = LingerAfterIdle };
@@ -49,8 +60,37 @@ public partial class FlowBarWindow : Window
         }
 
         _attached = true;
-        _hub.Changed += status => Dispatcher.BeginInvoke(() => OnStatus(status));
+        _hub.Changed += status => Dispatcher.BeginInvoke(DispatcherPriority.Send, () => OnStatus(status));
         _hub.Flashed += () => Dispatcher.BeginInvoke(Flash);
+        Prewarm();
+    }
+
+    /// <summary>
+    /// Shows the window once, off screen and fully transparent, and hides it when the dispatcher is idle: the first press
+    /// then finds the window made and rendered once. It never takes focus (no-activate tool window).
+    /// </summary>
+    private void Prewarm()
+    {
+        if (_settings.Current.FlowBarMode == FlowBarMode.Hidden)
+        {
+            return;
+        }
+
+        ApplyMode(_settings.Current.FlowBarMode);
+        Opacity = 0;
+        Left = -10_000;
+        Top = -10_000;
+        Show();
+        Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, () =>
+        {
+            // A press may have come meanwhile: then the bar is placed and stays shown.
+            if (!_hub.Current.IsActive)
+            {
+                Hide();
+            }
+
+            Opacity = 1;
+        });
     }
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -64,6 +104,8 @@ public partial class FlowBarWindow : Window
     {
         _viewModel.Apply(status);
         var mode = _settings.Current.FlowBarMode;
+        var sameState = status.State == _lastState;
+        _lastState = status.State;
         if (mode == FlowBarMode.Hidden)
         {
             if (IsVisible)
@@ -74,10 +116,17 @@ public partial class FlowBarWindow : Window
             return;
         }
 
+        // A level or live-text update: the bars and text follow their bindings; the window is already placed and shown.
+        if (status.IsActive && sameState && mode == _appliedMode && IsVisible && Opacity > 0)
+        {
+            return;
+        }
+
         ApplyMode(mode);
         if (status.IsActive)
         {
             _hideTimer.Stop();
+            Opacity = 1;
             if (status.State == DictationState.Arming)
             {
                 _targetWindow = WindowHelper.GetForegroundWindow();
@@ -87,15 +136,14 @@ public partial class FlowBarWindow : Window
             if (!IsVisible)
             {
                 Show();
+                LogWhenOnScreen(status.StartedAt);
             }
 
             AnimateDot(status.State == DictationState.Recording);
-            AnimateMini(status.State is DictationState.Finalising or DictationState.PostProcessing or DictationState.Inserting);
         }
         else
         {
             AnimateDot(false);
-            AnimateMini(false);
             if (IsVisible)
             {
                 // The minimal pill has nothing to say once idle; the full bar lingers to show its badge.
@@ -155,19 +203,22 @@ public partial class FlowBarWindow : Window
         }
     }
 
-    /// <summary>While the text is being finished and inserted the tiny bar has no audio to show, so it breathes instead.</summary>
-    private void AnimateMini(bool busy)
+    /// <summary>Logs, once the bar has been drawn, how long after the press it appeared (for the debug log only).</summary>
+    private void LogWhenOnScreen(DateTimeOffset? pressedAt)
     {
-        if (busy)
+        if (pressedAt is null || pressedAt == _pressAt)
         {
-            var anim = new DoubleAnimation(1.0, 0.3, TimeSpan.FromMilliseconds(500)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever };
-            MiniFill.BeginAnimation(OpacityProperty, anim);
+            return;
         }
-        else
+
+        _pressAt = pressedAt;
+        EventHandler? rendered = null;
+        rendered = (_, _) =>
         {
-            MiniFill.BeginAnimation(OpacityProperty, null);
-            MiniFill.Opacity = 1.0;
-        }
+            CompositionTarget.Rendering -= rendered;
+            _logger.LogDebug("Flow bar on screen {Ms} ms after the press", (int)(DateTimeOffset.UtcNow - pressedAt.Value).TotalMilliseconds);
+        };
+        CompositionTarget.Rendering += rendered;
     }
 
     private void Flash()

@@ -71,6 +71,54 @@ public sealed class SqliteHistoryRepositoryTests : IDisposable
     }
 
     [Fact]
+    public async Task A_shortened_dictation_stays_shortened_through_insert_and_update()
+    {
+        var record = Record("long words", "Short.");
+        record.Shortened = true;
+        var id = await _repo.InsertAsync(record);
+        Assert.True((await _repo.GetAsync(id))!.Shortened);
+
+        record.Shortened = false;
+        await _repo.UpdateAsync(record);
+        Assert.False((await _repo.GetAsync(id))!.Shortened);
+    }
+
+    [Fact]
+    public async Task A_version_1_database_gains_the_shortened_flag_and_keeps_its_rows()
+    {
+        // The table as 0.5.x made it (schema v1), with one dictation in it.
+        var path = Path.Combine(_dir, "v1.db");
+        await using (var conn = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + path))
+        {
+            await conn.OpenAsync();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                CREATE TABLE schema_version (version INTEGER NOT NULL);
+                INSERT INTO schema_version(version) VALUES (1);
+                CREATE TABLE dictations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                    raw_transcript TEXT NOT NULL, cleaned_text TEXT NOT NULL DEFAULT '', inserted_text TEXT NOT NULL DEFAULT '',
+                    tone TEXT NOT NULL, level TEXT NOT NULL, process_name TEXT, window_title TEXT, url TEXT,
+                    duration_ms INTEGER NOT NULL DEFAULT 0, audio_path TEXT, cost_estimate REAL, status TEXT NOT NULL,
+                    llm_model TEXT, failure_reason TEXT, ai_edit_undone INTEGER NOT NULL DEFAULT 0);
+                INSERT INTO dictations (created_at, updated_at, raw_transcript, tone, level, status)
+                VALUES ('2026-12-01T08:00:00.000Z', '2026-12-01T08:00:00.000Z', 'kept words', 'Casual', 'Light', 'Inserted');
+                """;
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        using var repo = new SqliteHistoryRepository(path, NullLogger<SqliteHistoryRepository>.Instance);
+        var old = await repo.GetAsync(1);
+        Assert.Equal("kept words", old!.RawTranscript);
+        Assert.False(old.Shortened);
+
+        old.Shortened = true;
+        await repo.UpdateAsync(old);
+        Assert.True((await repo.GetAsync(1))!.Shortened);
+    }
+
+    [Fact]
     public async Task Search_uses_full_text_index_with_prefix_matching()
     {
         await _repo.InsertAsync(Record("the isoniazid dose", "The isoniazid dose."));
