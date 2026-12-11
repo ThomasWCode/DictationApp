@@ -213,6 +213,16 @@ holds back Run-key programs, and a press before then does nothing.
 | Found while checking the task: the app always ran at Idle priority | H.NotifyIcon's `ForceCreate()` turns on Efficiency mode for the whole process by default; the app now passes `enablesEfficiencyMode: false`, and at start-up tells Windows never to throttle it (`ProcessResponsiveness`). | Polled on the PC: 0.3 s after each start the process went to Idle priority with execution-speed throttling, right after "Tray icon created", in every earlier version too. At Idle on throttled cores any other load can delay the keyboard hook, and Windows skips a low-level hook that answers late, so the press is lost: a likely cause of "it often does not appear when the shortcut is pressed". After the fix it stayed at Normal, unthrottled. |
 | Start-up and missed presses | The installer's publish is ReadyToRun (precompiled), so less is compiled when the app starts. A press the app ignores because it is busy is now logged ("Hotkey press ignored"). The keyboard hook was checked and left alone: a week of logs shows its once-a-minute reinstall never failing. | Run-key programs start late after logon whatever the app does; the user then chose the logon task (the rows above). |
 
+## Tenth round (2026-12-11, 0.6.1): a start before the taskbar
+
+Found on the user's laptop after a restart: an error box, "DictationApp could not start: TryCreate failed", and no
+app. The log shows the logon task starting the app in the same second as Explorer and the tray icon refused 6 s
+later. It was the first such failure in two weeks of logs; the start before it took the icon 4 s after starting.
+
+| Request | Decision | Why |
+|---|---|---|
+| "Make the fix" (retry the tray icon instead of failing on the first attempt) | A refused tray icon no longer ends start-up. The app starts, the hotkey works, and the icon is tried again every second for 30 s, then every 5 s, for five minutes in all (`TrayIconRetry`); the log says when it was refused and when it was created. | H.NotifyIcon 2.3.0 throws `InvalidOperationException` when `Shell_NotifyIcon` refuses the icon, which it does while there is no taskbar, and `App` treats any start-up exception as fatal. Since 0.6.0 the logon task starts the app as early as Explorer, so the taskbar may not exist yet. The library's `Create()` can be called again after a failure, and it adds the icon itself when Explorer broadcasts `TaskbarCreated`, which still applies after the five minutes. The logon task was not given a delay: the app is wanted at once, and only the icon needs the taskbar. |
+
 ## Scope changes
 
 - 2026-09-22: the Android companion app was dropped at the user's request; only the Windows app is delivered.

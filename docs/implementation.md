@@ -33,7 +33,8 @@ src/DictationApp.Windows     net8.0-windows class library
   Focus/          FocusedEditableDetector, ElevationProbe, ForegroundContextProvider
   Insertion/      ClipboardService, ClipboardPasteInserter
   Security/       DpapiSecretStore
-  Startup/        Autostart (logon task, Run key fallback), ScheduledTaskAutostart, RunKeyAutostart, ProcessResponsiveness
+  Startup/        Autostart (logon task, Run key fallback), ScheduledTaskAutostart, RunKeyAutostart, ProcessResponsiveness,
+                  TrayIconRetry
 src/DictationApp             net8.0-windows WPF WinExe
   Program.cs, App.xaml(.cs), HostFactory, Shell, Cli/CommandLine
   Tray/TrayIcon, Overlay/FlowBar*, Settings/Settings*, History/History*, FirstRun/FirstRun*,
@@ -204,7 +205,10 @@ build/make_icon.py, build/app.ico, build/pack.ps1
   itself with `MonitorFromWindow`/`GetMonitorInfo`/`GetDpiForMonitor`, animates the recording dot, flashes its
   border when a chord press is ignored, and lingers 1.8 s after Idle when a badge is set.
 - `TrayIcon` uses H.NotifyIcon with a code-built context menu; toasts go through `ShowNotification` and a
-  pending action URI is opened on click.
+  pending action URI is opened on click. When Windows refuses the icon (H.NotifyIcon throws; at sign-in the taskbar
+  may not exist yet), start-up carries on and a `DispatcherTimer` tries again on `TrayIconRetry`'s schedule: every
+  second for 30 s, then every 5 s, for five minutes in all. H.NotifyIcon also adds the icon itself when Explorer
+  announces a new taskbar.
 - The chord recorder in Settings collects keys held together (`PreviewKeyDown`/`Up`) and writes the chord
   text, with the hotkey service observing only while it has focus; the API tab's "Test keys" requests a streaming
   token (proves the AssemblyAI key) and then a tiny completion with every model of the cleanup chain, reporting
@@ -222,7 +226,8 @@ with every fix):
   parser, cost estimator, and orchestrator scenarios with in-memory fakes (lifecycle, taps, discard, shutdown,
   retry, delivery outcomes, Re-insert).
 - Windows: DPAPI round trip, WAV sink (including the unfinished marker), PCM pipeline, hotkey filter behaviour by
-  invoking the hook's filter delegate directly with a fake clock and fake timers (no real hook).
+  invoking the hook's filter delegate directly with a fake clock and fake timers (no real hook), the tray icon's
+  retry schedule.
 - Not covered by automated tests: real microphones, UI Automation against real apps, the actual paste into other
   processes, the tray and windows (`--smoke` constructs them), and AssemblyAI/Groq themselves; see the
   [manual checklist](manual-test-checklist.md).
