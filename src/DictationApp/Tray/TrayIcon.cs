@@ -1,11 +1,13 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Threading;
 using DictationApp.Core.Abstractions;
 using DictationApp.Core.Session;
 using DictationApp.Core.Settings;
 using DictationApp.Services;
 using DictationApp.Windows.Hotkey;
+using DictationApp.Windows.Startup;
 using H.NotifyIcon;
 using H.NotifyIcon.Core;
 using Microsoft.Extensions.DependencyInjection;
@@ -27,6 +29,8 @@ public sealed class TrayIcon : IDisposable
     private MenuItem? _restartToUpdateItem;
     private string? _pendingToastUri;
     private bool _dictating;
+    private DispatcherTimer? _createRetry;
+    private int _createFailures;
 
     public TrayIcon(IServiceProvider services, DictationStatusHub hub, ISettingsStore settings, ILogger<TrayIcon> logger)
     {
@@ -55,9 +59,7 @@ public sealed class TrayIcon : IDisposable
                 Shell.OpenUri(uri);
             }
         };
-        // H.NotifyIcon's default puts the whole process into Efficiency mode (throttled, Idle priority), which let any
-        // other load delay the keyboard hook and the microphone: a hook that answers late loses the press.
-        _icon.ForceCreate(enablesEfficiencyMode: false);
+        Create();
         _hub.Changed += OnStatusChanged;
         _settings.Changed += s => Application.Current.Dispatcher.BeginInvoke(() =>
         {
@@ -66,7 +68,65 @@ public sealed class TrayIcon : IDisposable
                 _icon.ToolTipText = "DictationApp: hold " + s.Hotkey + " to dictate";
             }
         });
-        _logger.LogInformation("Tray icon created");
+    }
+
+    /// <summary>
+    /// Adds the icon to the taskbar, and tries again later when Windows refuses it (see <see cref="TrayIconRetry"/>):
+    /// at sign-in the app can be running before the taskbar exists. H.NotifyIcon also adds the icon itself when
+    /// Explorer announces a new taskbar, so an attempt may find it already there.
+    /// </summary>
+    private void Create()
+    {
+        if (_icon is null)
+        {
+            return;
+        }
+
+        try
+        {
+            // H.NotifyIcon's default puts the whole process into Efficiency mode (throttled, Idle priority), which let any
+            // other load delay the keyboard hook and the microphone: a hook that answers late loses the press.
+            _icon.ForceCreate(enablesEfficiencyMode: false);
+        }
+        catch (InvalidOperationException ex)
+        {
+            _createFailures++;
+            if (TrayIconRetry.DelayAfter(_createFailures) is not { } delay)
+            {
+                _logger.LogError(ex, "No tray icon: Windows refused it {Failures} times", _createFailures);
+                return;
+            }
+
+            if (_createFailures == 1)
+            {
+                _logger.LogWarning("Windows refused the tray icon ({Reason}); trying again until the taskbar takes it", ex.Message);
+            }
+
+            _createRetry ??= NewRetryTimer();
+            _createRetry.Interval = delay;
+            _createRetry.Start();
+            return;
+        }
+
+        if (_createFailures == 0)
+        {
+            _logger.LogInformation("Tray icon created");
+        }
+        else
+        {
+            _logger.LogInformation("Tray icon created after {Failures} refused attempts", _createFailures);
+        }
+    }
+
+    private DispatcherTimer NewRetryTimer()
+    {
+        var timer = new DispatcherTimer();
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            Create();
+        };
+        return timer;
     }
 
     public void ShowToast(string title, string message, ToastKind kind, string? actionUri)
@@ -97,6 +157,8 @@ public sealed class TrayIcon : IDisposable
     public void Dispose()
     {
         _hub.Changed -= OnStatusChanged;
+        _createRetry?.Stop();
+        _createRetry = null;
         _icon?.Dispose();
         _icon = null;
         _drawingIcon?.Dispose();
