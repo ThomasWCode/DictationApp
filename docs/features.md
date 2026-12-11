@@ -184,7 +184,8 @@ what was changed in the window, so terms, remembered styles and use counts chang
   in; the Run key it replaces made Windows hold it back 16–31 s, and a press before then did nothing. The task never
   stops the app, also runs on battery, and runs it at normal priority; if Task Scheduler refuses, the Run key is used
   instead. An older version's Run key entry is moved to the task, and uninstalling removes both. Development builds
-  only register when the Settings checkbox is saved.
+  only register when the Settings checkbox is saved. If the taskbar is not there yet when the app starts, the hotkey
+  works at once and the tray icon appears when the taskbar takes it.
 - Updates (installed builds only): the app checks GitHub Releases 45 s after start and then daily, and the
   tray menu's "Check for updates…" checks on demand. A newer release is downloaded straight away (a toast says
   so) and a "Restart to update to x.y.z" entry appears in the tray menu. Choose it to apply immediately, or do

@@ -103,6 +103,7 @@ runs the whole pipeline with a WAV in place of the microphone and pastes into wh
 | Mic muted / silent | Toast "No sound from microphone" after 2 s | |
 | Fresh install (Setup.exe) | Installs to %LOCALAPPDATA%, first-run wizard shown | |
 | Autostart on | Task "DictationApp autostart (<user>)" present, no Run key entry; app is in the tray as soon as you sign in | |
+| Restart the PC and sign in | No "could not start" box; the tray icon is there once the taskbar is; the log says "Tray icon created" | |
 | App priority | Task Manager › Details: DictationApp at Normal priority, no Efficiency mode leaf | |
 | v+1 release | Update downloaded; applied on restart | |
 | Uninstall | Logon task and Run key entry removed | |
