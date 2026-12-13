@@ -223,6 +223,12 @@ later. It was the first such failure in two weeks of logs; the start before it t
 |---|---|---|
 | "Make the fix" (retry the tray icon instead of failing on the first attempt) | A refused tray icon no longer ends start-up. The app starts, the hotkey works, and the icon is tried again every second for 30 s, then every 5 s, for five minutes in all (`TrayIconRetry`); the log says when it was refused and when it was created. | H.NotifyIcon 2.3.0 throws `InvalidOperationException` when `Shell_NotifyIcon` refuses the icon, which it does while there is no taskbar, and `App` treats any start-up exception as fatal. Since 0.6.0 the logon task starts the app as early as Explorer, so the taskbar may not exist yet. The library's `Create()` can be called again after a failure, and it adds the icon itself when Explorer broadcasts `TaskbarCreated`, which still applies after the five minutes. The logon task was not given a delay: the app is wanted at once, and only the icon needs the taskbar. |
 
+## Eleventh round (2026-12-13): the phone's dictation for another app
+
+| Request | Decision | Why |
+|---|---|---|
+| "Make the audio button in the felix chat use DictationApp on the phone instead of google" (the Android app, 0.4.0) | Android only. The phone's `DictationOrchestrator` gains a session for another app (`CallerRequest`), whose text is handed back to that app instead of inserted; the Windows app has no counterpart and needs none. | No Windows app asks DictationApp for words: on Windows, dictation goes into whatever field has focus. |
+
 ## Scope changes
 
 - 2026-09-22: the Android companion app was dropped at the user's request; only the Windows app is delivered.
