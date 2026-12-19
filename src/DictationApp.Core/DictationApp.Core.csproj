@@ -11,6 +11,7 @@
     <PackageReference Include="Stateless" />
     <PackageReference Include="Microsoft.Data.Sqlite" />
     <PackageReference Include="Anthropic" />
+    <PackageReference Include="System.Net.ServerSentEvents" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="DictationApp.Core.Tests" />
