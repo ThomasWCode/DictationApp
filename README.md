@@ -4,19 +4,21 @@ Hold-to-talk dictation for Windows in the style of Wispr Flow, built on Assembly
 release: cleaned-up text lands in whatever text box has focus. If nothing editable has focus the text goes to the
 clipboard with a toast. Native .NET 8 + WPF, tray-resident, ~60 MB idle.
 
-- **Speech-to-text**: AssemblyAI Universal-3.5 Pro streaming (WebSocket, 16 kHz PCM), with the personal
-  dictionary sent as keyterms. Hold the chord to dictate, or double-tap it for hands-free.
-- **Cleanup and tone**: one call to Claude Haiku 5.5 through Anthropic's API (levels None/Light/Medium/High, tones
-  Neutral/Formal/Casual) with strict output validation. If Claude is unavailable the raw
-  transcript is inserted and the Flow bar shows "cleanup skipped". Tab while holding the chord shortens the
-  dictation, as the phone's →| button does. The overlay can be the full bar, a small pill with the phone's level
-  bars, or hidden.
-- **App-aware**: optional per-application rules (none by default, so every app follows your Style settings; add
-  e.g. Outlook → Formal or Teams → Casual), browser tab host detection for Gmail/Docs, tone and level chips on
-  the Flow bar, arrow keys to override while holding.
-- **History**: every dictation with searchable text and playable audio, retry for failed ones, "Undo AI edit",
-  configurable retention.
-- **Personal dictionary** with a "Correct last dictation" dialog that diffs your edits into new terms.
+## Dictation in 0.7.0
+
+- **Record again** once the microphone stops. The previous dictation can finish processing while you speak.
+  The app delivers the results in order.
+- **Speech recognition** uses AssemblyAI Universal-3.5 Pro by default. Settings › API also offers the real-time
+  agent with automatic or manual turns. Double-tap the chord for hands-free recording.
+- **Cleanup** can format simple replies locally. Longer edits use Claude by default. Local formatting still works
+  when remote cleanup fails. Press Tab just before releasing the chord to shorten a dictation.
+- **App rules** control tone, cleanup, paste mode, abbreviations and corrections per process or website.
+  Preview a sample locally. Use the Flow bar chips or arrow keys to change tone and cleanup while recording.
+- **History** lets you search, play recordings, retry failed dictations or undo an AI edit.
+  **Clean again** previews another edit of the saved transcript without replaying the audio.
+- **Correct last dictation** proposes dictionary terms and optional phrase replacements.
+  Settings › Dictionary can exchange terms, corrections and compatible rules with Android.
+  Keep exported profiles private. They contain your words and app hints.
 
 Docs: [features](docs/features.md) · [implementation](docs/implementation.md) · [decisions](docs/decisions.md) ·
 [original plan](docs/PLAN.md) · [manual test checklist](docs/manual-test-checklist.md)

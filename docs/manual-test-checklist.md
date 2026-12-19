@@ -9,13 +9,37 @@ Automated coverage that does not need a desktop: `dotnet test DictationApp.sln` 
 `DictationApp.exe --stream-test sample.wav` (real streaming session). `DictationApp.exe --simulate sample.wav --delay 5`
 runs the whole pipeline with a WAV in place of the microphone and pastes into whatever has focus after 5 s.
 
+## Version 0.7.0
+
+Use a scratch document and invented phrases. Keep profiles, logs and recordings private.
+The profiles contain plain text. Live transcription and model previews can incur charges.
+
+| Case | Expected | Result |
+|---|---|---|
+| Start a second recording during cleanup of the first | The bar follows the second recording. Both texts arrive in order. | |
+| Press Escape during that second recording | Only the second recording is discarded. | |
+| Move focus to a different host with a different style while cleaning | A toast asks you to review the copied text. No automatic paste occurs. | |
+| Copy fresh text before the first paste restores the clipboard | The newer copy survives. Repeat with an unreadable field. | |
+| Paste over a clipboard containing formatted text or an image | After a verified paste, the previous supported formats are available again. | |
+| Select the real-time agent in automatic and manual modes | Check the first and last words in each mode. Compare release and delivery times in logs. | |
+| Preview a Casual WhatsApp rule with “By the way” | The default preview uses “btw”. Turning off Acronyms keeps the phrase. | |
+| Give a browser process and a matching host different corrections for the same phrase | The host correction wins. Unset fields inherit the process settings. | |
+| Dictate “Thanks!” with Light, Neutral and Fast replies | A confirmed simple reply needs no cleanup model. Check that no failure badge appears. | |
+| Dictate “First, buy milk. Second, get bread.” after a heading | Both items appear on separate lines below the heading. | |
+| Dictate “Send 45 boxes. Actually, make that 54 boxes.” | Check that any accepted rewrite retains the correction. | |
+| Tick Replace in Correct last dictation and save while Settings is open | The saved pair survives Save. Edit it and then delete it in Dictionary. | |
+| Exchange a profile with Android using invented terms and hints | Stars merge and matching pairs and host rules update. Incompatible targets are skipped. The file contains no keys or history. | |
+| Import a malformed pair | The existing terms and rules remain unchanged. | |
+| Clean again with no saved audio, then Copy preview | Only the preview is copied. The saved transcript and insertion stay unchanged. | |
+| Change selection during Clean again | The previous result never appears under the newly selected record. | |
+
 ## Insertion targets
 
 | Target | Expected | Result |
 |---|---|---|
 | Notepad (Win11) | UIA reports Edit/Document; text pasted at caret | |
 | Word, Outlook desktop (new + classic) | Rich paste OK; default tone chip (Formal only if you added an app rule) | |
-| Chrome/Edge: Gmail compose | Address bar read in log; a `mail.google.com` rule, if added, applies | |
+| Chrome/Edge Gmail compose | A `mail.google.com` rule applies if configured. The session start log only identifies the rule kind. | |
 | Chrome/Edge: plain textarea | Inserted | |
 | Claude desktop app and claude.ai (TipTap): dictate into the empty prompt box, send, dictate again | No leading space either time (the log says `Spacing in ...: basis=Caret tail=none space=False`); a second dictation into the same box is joined with one space | |
 | Claude prompt box: Shift+Enter for a new line, then dictate | No space at the start of the new line | |
@@ -70,7 +94,7 @@ runs the whole pipeline with a WAV in place of the microphone and pastes into wh
 | First press after start-up | The bar is on screen as the chord goes down (log: "Flow bar on screen … ms after the press") | |
 | Level bars, quiet and loud speech | The five bars move with the voice and reach most of the height for both | |
 | Click tone/level chip with mouse | Chip highlights; applies to this dictation only | |
-| "cleanup skipped" badge | Shown when LLM gateway fails; raw text inserted | |
+| "cleanup skipped" badge | Shown when remote cleanup fails. Local commands and writing rules still apply. | |
 | "Nothing heard" badge | Silent dictation; no history record, no WAV left behind | |
 | Multi-monitor | Bar appears on the monitor of the target window | |
 

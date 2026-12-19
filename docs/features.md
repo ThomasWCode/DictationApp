@@ -14,7 +14,7 @@ updates, Open logs folder, Quit). Double-clicking the tray icon opens History.
 | Double-tap for hands-free | Tap the chord twice within 400 ms and the dictation the first tap started keeps running with nothing held (its microphone has been on since that first tap); press the chord once to stop. Both ways work all the time, no mode to choose. In hands-free mode only Escape is intercepted (discard, while it records); the keyboard otherwise behaves normally, so tone and level are changed with the Flow bar chips. "Start dictation" in the tray menu starts a hands-free dictation too. |
 | Short tap | A lone press shorter than 300 ms (timed from the key presses themselves, however long the start-up takes) is cancelled once the 400 ms double-tap window has passed: nothing is inserted or stored. The streaming session has usually not begun by then; if it has, at most a fraction of a second is billed. |
 | Start menu stays closed | When a chord containing Win fires, an unassigned virtual key (0xE8) is injected so Windows treats the Win press as part of a combination. Win alone still opens Start; Win+E, Win+D and friends work normally. |
-| Escape | Discards the current dictation while it records (the chord held, or hands-free until it stops): nothing is inserted or stored. Once released or stopped, the dictation always finishes into the field or onto the clipboard, and Escape goes to the app as usual. |
+| Escape | Discard a recording while holding the chord or recording hands-free. Once recording stops, Escape goes to the foreground app. It cannot discard an earlier dictation that is still finishing. |
 | Network trouble | A connection that cannot be made or drops never ends the recording: the microphone goes on, the stream reconnects with a growing delay (0.5 s doubling to 4 s) and sends again the audio no finished turn covers, so nothing said during the outage is lost and the new session's turns join the old. The Flow bar reads "Offline · still recording" meanwhile. If the connection is still down when you finish, it gets 3 s more; then the dictation is saved in History with its audio, a toast says so, and it is transcribed again by itself once the PC is online (up to 8 tries, with a toast; the text is copied to the clipboard only if that is within 90 s of the dictation's end, otherwise it waits in History as "Transcribed"). The recording is written to a file even with "Store audio" off, and deleted once the dictation is safely in. |
 | Quitting mid-dictation | Quit, sign-out or shutdown during a dictation keeps it in History as Failed ("Interrupted") with its audio and the words heard, for Retry. A dictation cut short by a crash or a power cut is recovered the same way at the next start. |
 | Arrow keys while holding | ←/→ cycle the tone (Neutral → Formal → Casual), ↑/↓ cycle the cleanup level. While the chord is held every other key is swallowed so Win+Ctrl+Left cannot switch virtual desktops mid-sentence. |
@@ -22,19 +22,23 @@ updates, Open logs folder, Quit). Double-clicking the tray icon opens History.
 | Remembered style | A tone or level change (arrow keys or chips) is remembered for next time: if an app rule applied, that rule is updated (change it in Teams, Teams remembers); otherwise it becomes the new default. Settings › Style › "Remember tone and cleanup changes" turns this off, making changes apply to one dictation only. |
 | 20-minute cap | A dictation is finalised automatically after 20 minutes (configurable 1–180). AssemblyAI bills per session second and caps sessions at 3 h. |
 | Flow bar | A dark pill at the bottom centre of the target window's monitor, never focusable (WS_EX_NOACTIVATE). Three modes (Settings › General): **Full** shows a pulsing dot while recording, the state (Listening, Finishing, Cleaning up, Inserting), the level bars, the live transcript, and tone/level chips that can be clicked with the mouse, and lingers for 1.8 s after a dictation to show "Nothing heard", "Discarded", "cleanup skipped" or "Failed". **Minimal** is a 64×28 px pill with only the level bars, gone as soon as the dictation ends. **Hidden** shows nothing. The level bars are the phone's: five white bars on a red pill (amber while offline, breathing blue while the text is finished and inserted), scaled to the room's noise floor and the speaker's own loudness so quiet and loud voices both fill them. The bar window is created hidden at start-up, so the first press does not wait for it to be built. |
-| Chord pressed again while busy | Ignored; the bar flashes and the log says "Hotkey press ignored". |
+| Next dictation | Start another recording once the microphone stops, even during cleanup or insertion. The Flow bar follows the newest recording. Delivery stays in order. A press while already recording or during Retry can still be refused. |
+| Speech model | Settings › API defaults to Universal-3.5 Pro. You can also select Universal Streaming or `assemblyai-stt-3-7-realtime-agent`. The agent normally detects turns automatically. The `:manual` option asks it to end the turn when you stop recording. |
 
 ## Where the text goes
 
 | Situation | Result |
 |---|---|
-| An editable control has focus | Text is pasted (Ctrl+V, or Ctrl+Shift+V per app rule). The characters before the caret are then read back: when they match, the previous clipboard contents (text, HTML, RTF, DIB image, file list) are restored about 250 ms later, unless another app changed the clipboard in the meantime. When the control does not show its text or it differs (a browser page with no field focused, an app without UI Automation text), the dictation stays on the clipboard as well ("also copied" on the Flow bar), so it can still be pasted by hand. |
+| An editable control has focus | The app sends Ctrl+V or Ctrl+Shift+V. It starts checking for a changed caret reading after 20 ms. A matching ending lets it restore the previous clipboard immediately. If it cannot confirm the paste, the dictation stays available for manual paste. |
+| Another app copies something | The new copy takes priority. If the clipboard changes before the paste, use Copy in History. The app also skips restoration if the clipboard has changed since the paste. |
+| The clipboard cannot be saved | The app leaves unsupported clipboard contents alone if it cannot save any format. Use Copy in History. |
 | The window closed, cannot be brought to the front, or Windows blocks the keystrokes | Nothing is pasted; the text is copied and a toast names the app. |
 | Nothing editable has focus (desktop, a button, a list) | Text is copied to the clipboard and a toast says so. |
 | Target runs elevated (Run as administrator) | UIPI would silently drop the paste, so the text is copied instead and the toast says "Target is elevated, text copied". |
-| Focus moved to another window during dictation | The text is pasted into the new window; the tone chosen at the start is kept. |
+| Focus moved to another window or website | The app checks the destination again. If its writing settings differ or a newer recording has taken over, it copies the text for review. Otherwise it uses the destination’s paste shortcut. |
+| Lists and identifiers | A list after visible text starts on a fresh line. Recognised lowercase acronyms and identifiers such as `btw` and `item_2` keep their case after a sentence break. |
 | Spacing before the text | The characters before the cursor are read through UI Automation (about 10 ms): a space is added only after a letter, digit or punctuation mark, and the first letter is capitalised after a sentence end. An empty field (for example a chat box after a message was sent) gets no space; invisible stand-ins such as a rich editor's empty paragraph count as empty, and so does the placeholder of an empty Chromium editor (the Claude app's "Reply to Claude", ChatGPT, Quill editors), which UI Automation would otherwise read as text; an empty line counts as the start of a line, and a caret at the start of a field never reads the page before it. Where the control does not expose its text, the last insertion into that window (within 10 minutes) decides instead, followed by the keys pressed there since: after Enter (a message sent, a new line) no space, after a typed character a space (and a capital after a typed full stop). The log line "Spacing in ..." says which of the two decided. Text left on the clipboard to paste by hand, and History's Copy, never carry the joining space. |
-| Sentences and pauses | AssemblyAI is asked to wait for 1 s of silence before ending a sentence at a full stop (its default is 100 ms); releasing the hotkey still ends the dictation at once. Longer pauses to think still end a turn, so the cleanup (Light and above) is told where each pause was, with the transcriber's full stop there removed, and rejoins the sentence when the words after the pause continue it. Real sentence ends and names are restored. The inserted text and History never contain the pause markers. |
+| Sentences and pauses | Automatic mode requests 1 s of silence after terminal punctuation. For longer pauses, cleanup can use markers to rejoin a sentence across turns. Manual mode omits the silence thresholds. |
 | Nothing was heard | No record, no audio file, bar shows "Nothing heard". |
 
 Editable detection order: UI Automation focused element (Edit/Document/ComboBox, writable Value pattern, Text
@@ -45,16 +49,17 @@ well.
 
 ## Cleanup and tone
 
-The raw transcript is passed once through Anthropic's Messages API (Claude Haiku 5.5, through the official .NET SDK)
-with a system prompt that forbids adding content, answering questions or wrapping in quotes, and describes the
-spoken formatting commands. The transcript goes in `<transcript>` tags, and the prompt says it is often a prompt the
-user is dictating for another AI and never addressed to the model: sent bare, a dictated "give me a list of..." was
-answered or refused ("Sorry, I can't help with that") and the reply was inserted. AssemblyAI is used for
-transcription only. Without an Anthropic key the raw transcript is inserted.
+AssemblyAI transcribes the audio. **Fast replies** can finish a short, complete response such as “Thanks!” locally.
+The app still uses remote cleanup for shortening, custom writing hints and **Clean again**.
+Formal tone, High cleanup, numbers, lists and self-corrections also rule out the fast reply shortcut.
+With **None** and **Neutral**, ordinary dictation uses local formatting.
+
+Remote cleanup uses Anthropic’s Messages API by default. The prompt tells the model to edit the transcript
+without answering it. If cleanup fails, the app still applies local commands and writing rules.
 
 | Cleanup level | What it does |
 |---|---|
-| None | No LLM call unless a tone is chosen. Spoken commands are applied by a regex pass. |
+| None | Local commands and writing rules. A selected tone, custom hint or shortening may still request a model edit. |
 | Light | Removes fillers, false starts, stutters and immediate self-corrections; fixes punctuation and capitalisation. |
 | Medium | Light plus grammar and agreement fixes, redundancy removal, run-on splitting. |
 | High | Medium plus tighter wording, merged fragments and paragraph breaks at topic shifts; keeps every fact, name and number. |
@@ -65,52 +70,50 @@ transcription only. Without an Anthropic key the raw transcript is inserted.
 | Formal | Professional register, expanded contractions, complete sentences. |
 | Casual | Relaxed, contractions allowed, short sentences. |
 
-**Shorten** (Tab while holding the chord) writes the dictation as you would have typed it: fillers, false starts,
-repetition, rambling lead-ins and sections that add nothing go, long-winded phrases are tightened ("I was just
-wondering if you might be able to" → "could you"), and every fact, name, number, date, request, reason and feeling
-stays. Spoken set phrases become their lowercase abbreviations in any tone ("oh my god" → "omg", "by the way" →
-"btw"); clipped words ("evening" → "eve", "tomorrow" → "tmrw") only in Casual. It runs even where the cleanup level
-is None (as Medium), History marks it, and a retry of a shortened dictation shortens again. The prompt is the
-phone's, word for word.
+To shorten one dictation, press **Tab** and release the chord within two seconds.
+Shortening asks the model to remove repetition and unnecessary lead-ins while keeping details, requests and feelings.
+It uses Medium when the cleanup level is None. History remembers the choice for Retry.
+
+One-off shortening can abbreviate phrases such as “by the way” to “btw” in any tone.
+In Casual tone it can also clip words such as “tomorrow” to “tmrw”.
+When an app rule enables **Concise**, the rule’s **Acronyms** and **Clip words** settings control those substitutions separately.
 
 Spoken commands (both in the LLM prompt and in the regex fallback): "new line", "new paragraph", "bullet
 point", "period"/"full stop", "comma", "question mark", "exclamation mark", "colon", "semicolon", "open/close
 paren", "scratch that" (drops the preceding clause).
 
-Lists: enumerations are written out as lists with one item per line. The LLM is told to turn "first…
-second… third", "number one… number two", "one… two… three" or any clearly dictated list into a numbered
-("1. ") or bulleted ("- ") list. The regex fallback (used for cleanup level None and whenever the LLM is
-unavailable) handles the unambiguous forms itself: "1." / "1)" / "1:" markers and the phrases "number one",
-"point one", "item one" (words or digits), provided at least two markers run 1, 2, 3… in order. Trailing
-"and" / "then" before the next item is dropped. "Version 1.2" and "my number one priority" stay as prose.
+A list can start with “First, buy milk. Second, get bread.” or “One, buy milk. Two, get bread.”
+The local formatter also understands repeated “bullet point” and sequential numbered markers such as “1.” and “2)”.
+It leaves ordinary phrases like “first prize” and “add a comma after the last word” intact.
 
-Speed: the cleanup starts as soon as the transcriber's reply to the release closes the last turn (the session's
-Termination summary arrives during it; when the reply cannot be told apart from an earlier end of turn, the summary is
-waited for), the connection to Anthropic is warmed when the microphone starts, and the
-system prompt is cached.
+The app can start cleanup when a confirmed closing turn covers the recording.
+If the last words are uncertain, it waits for the transcription summary.
+When neither confirms the ending, History keeps the recording for Retry.
 
-Safety net: each model gets 4 s and the whole chain 8 s. The default model is `claude-haiku-5-5` (about $0.0001 a
-dictation) with no fallbacks; any Claude model can be added to the chain, and a 429 rate limit or a 529 overload
-moves to the next one. Thinking is turned off and effort set low (Sonnet 5.5 takes `between_tools`, Opus 5.5 can only
-lower effort), so a cleanup takes about 0.6 s. Output is rejected if the model did not finish it (it ran out of tokens
-or refused), if it is empty, starts with "Here is"/"Sure"/"Sorry"/"I can't"/similar (unless the speaker said those
-words), is more than 2.5× / less than 0.4× the input length, or shares under half its words with the transcript (an
-answer or a refusal is in the model's own words; real cleanups keep over 80%); the next model is then tried.
-A model the key may not use (403) or an unknown model also moves on; only a rejected key (401) stops the chain. On
-any failure the raw transcript (with regex-applied commands) is inserted and the Flow bar shows **cleanup
-skipped**; History keeps every attempt's reason. A settings problem that keeps recurring (rejected key, a model the
-key may not use, a retired model) is shown once per run, even when a fallback model covered for it. "Undo AI edit"
-in History puts the raw transcript on the clipboard. The endpoint and models are editable (a proxy in front of
-Anthropic's API works); Settings › API › Test keys tries every model of the chain.
+Remote cleanup allows 4 seconds per model and 8 seconds overall. The default model is `claude-haiku-5-5`.
+In Settings › API, add fallback models in order. **Test keys** tries each one.
+A rejected API key stops the chain. A timeout, unavailable model or invalid answer can trigger the next model.
+
+Checks reject incomplete replies, unexpected introductions and large changes in length or wording.
+They also look for changed quantities, units, date words, negations and missing list items.
+These checks cannot prove that every detail survived. Use **Undo AI edit** to copy the original transcript.
+If every attempt fails, the Flow bar shows **cleanup skipped**.
 
 ## App-aware rules
 
-Rules map a process name (wildcards allowed) or a browser tab host to a tone, cleanup level, paste mode and a
-hint for the LLM. A URL rule beats a process rule, which beats the defaults; unset fields inherit.
+Under Settings › App rules, choose **Add app**. Enter a process name such as `editor*` or a host such as `chat.example`.
+The first enabled match of each kind wins. Host settings override process settings. Unset fields inherit.
+The list starts empty. A dash in a checkbox means the rule inherits that setting.
 
-The list starts **empty**: every app follows the Style tab's default tone and cleanup level until you add it
-under Settings › App rules › Add app (a new row starts from the current defaults, so you only change what should
-differ). Examples of useful rules:
+- **Acronyms** turns “by the way” into “btw”. It defaults on for Casual WhatsApp messages.
+- **Clip words** shortens words such as “tomorrow” to “tmrw” in Casual tone.
+- **Omit final period** drops a closing full stop but preserves questions, exclamations and ellipses.
+- **Concise** requests shortening on every dictation for that target.
+- **Fast replies** is on by default. Turn it off to use the normal cleanup path.
+- Use **Preview** with a process, optional URL and sample text. It shows the effective settings and local formatting.
+  No sample goes to the model.
+
+These are example rules you can add.
 
 | Target | Tone | Level |
 |---|---|---|
@@ -133,16 +136,32 @@ the LLM prompt as spellings to preserve. Up to 100 terms of ≤50 characters are
 used, then most recently used. Use counts are updated automatically when a term appears in a dictation. Editing
 the dictionary during a dictation pushes the new list mid-session (`UpdateConfiguration`).
 
-**Correct last dictation** (tray menu or Settings › Dictionary) shows the last inserted text in an editor; after
-you fix the misheard words, a word-level diff proposes the replacements as new starred terms. Terms added this way
-while Settings is open appear there and survive its Save. Changes spread over thousands of words are refused with a
-message rather than compared in one go.
+Open **Correct last dictation**, fix the text and choose **Find corrections**.
+**Add term** saves a starred spelling. Tick **Replace** to apply a phrase correction in every app.
+Choose **Save selected** to save your choices and update the edited History text.
+
+In Settings › Dictionary, enter one pair per line, such as `key board => keyboard`.
+Edit a line to change the correction or delete it to remove the correction. Select **Save**.
+A process rule can override a global pair. A host rule can override both.
+Local matching ignores case and protects recognised code, links, quoted text and selected dictionary terms.
+
+### Transfer a writing profile
+
+Use **Export profile** in Settings › Dictionary. The JSON file includes terms, stars, corrections and rules with hints.
+It excludes API keys, usage statistics, history and audio. Keep the file private.
+On the other device, choose **Import profile**. On Windows, review the changes and choose **Save** or **Cancel**.
+
+Import merges terms and keeps existing stars. Incoming corrections replace matching phrases.
+Matching rules are replaced in place. Both platforms recognise host rules.
+Windows skips Android package rules and Android skips Windows process rules.
 
 ## History
 
-Every dictation is stored in SQLite with: raw transcript, cleaned text, inserted text, tone, level, process,
-window title, URL, duration, audio path, cost estimate, status (Inserted / CopiedOnly / Failed / Pending),
-model used and failure reason. The History window offers:
+History stores transcripts, inserted text, style, app, window title and browser host in SQLite.
+It also records status, duration, audio path, model, failure reason, estimated cost and app writing options.
+
+- **Clean again** sends the saved transcript for a fresh model edit. Tick **Concise** for a shorter version.
+  Choose **Copy preview** to use it. The original record stays unchanged. This works without a recording.
 
 - prefix full-text search over transcript, inserted text, window title and process;
 - Play/Stop of the stored WAV (16 kHz mono);
@@ -196,19 +215,20 @@ what was changed in the window, so terms, remembered styles and use counts chang
 
 ## Privacy and cost
 
-Audio goes to AssemblyAI for transcription and the transcript to Anthropic for cleanup; nothing else leaves the
-machine. Both keys (and the optional GitHub token) are DPAPI-protected for the current user; a key that cannot be
-decrypted (a data folder copied from another PC or user) is shown as missing. History shows an estimate per
-dictation from the time the streaming session was open, which is what AssemblyAI bills ($0.45/h for Universal-3.5
-Pro or $0.15/h for the standard model) plus the cleanup's tokens at Anthropic's list price ($0.10 / $0.50 per
-million for Haiku 5.5). The AssemblyAI and Claude Console dashboards are authoritative.
-No connection is kept warm while idle because sessions are billed per second.
+AssemblyAI receives the audio and selected dictionary terms. Remote cleanup sends the transcript, selected terms,
+app name, browser host and any app hint to the configured cleanup service. Local replies skip that cleanup request.
+New History records store the browser host without the URL path or query. Windows protects stored keys with DPAPI.
+
+History estimates speech costs using session duration. The app assumes $0.45 per hour for Pro and both agent modes,
+and $0.15 per hour for Universal Streaming. It adds estimated cleanup token costs.
+A late transcription summary can revise the estimate after delivery. Check provider dashboards for actual charges.
+**Clean again** may incur a separate charge without changing the saved estimate.
 
 ## Diagnostics
 
-- Logs: `%LOCALAPPDATA%\ThomasWCode\DictationApp\logs\dictation-YYYYMMDD.log` (14 days). No dictated text; one
-  timing line per dictation (ms since the press for the microphone, window lookup, Begin, release, handshake,
-  cleanup and insertion).
+- Logs in `%LOCALAPPDATA%\ThomasWCode\DictationApp\logs` include stage timings in milliseconds since the press.
+  Compare release, audio drain, cleanup, delivery and readiness when investigating delays.
+  An empty result logs the frame count and whether a signal exceeded the silence threshold.
 - `DictationApp.exe --stream-test file.wav` streams a WAV through a real session and prints every turn.
 - `DictationApp.exe --simulate file.wav --delay 5` runs a full dictation with the WAV in place of the microphone.
 - `DictationApp.exe --check-updates [--github-token T] [--apply-update]` runs the updater headlessly and

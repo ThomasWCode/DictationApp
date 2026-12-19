@@ -16,15 +16,15 @@ src/DictationApp.Core        net8.0 class library, no Windows dependencies
   Transcription/  SessionOptions, Messages (+parser), IStreamingTranscriber, AssemblyAiStreamingTranscriber,
                   TranscriptAssembler
   Cleanup/        CleanupLevel/Tone, SpokenCommandNormaliser, ListFormatter, PromptBuilder, OutputValidator,
-                  ITextPostProcessor + Passthrough + LlmPostProcessor + PostProcessorRouter
+                  DetailGuard, WritingRules, ITextPostProcessor + Passthrough + LlmPostProcessor + PostProcessorRouter
   Insertion/      InsertionTextFormatter, PasteVerification
   Rules/          AppRule, AppRulesResolver (LegacyAppRules for the schema-3 migration)
   Dictionary/     DictionaryTerm, KeytermsSelector, CorrectionDiffer
   History/        DictationRecord, RecordStatus, RetentionPolicy, IHistoryRepository, SqliteHistoryRepository,
                   CostEstimator, HistoryMaintenance (orphan sweep, Delete all, crash recovery), WavHeader
   Settings/       AppSettings, ISettingsStore, JsonSettingsStore, SettingsEditTracker, HotkeyChord,
-                  SettingsApiKeyProvider, AppPaths
-  Session/        DictationStateMachine, DictationStatusHub, DictationOrchestrator
+                  SettingsApiKeyProvider, AppPaths, CorrectionPairs, WritingProfile
+  Session/        DictationStateMachine, DictationStatusHub, DictationOrchestrator, WritingOptions
 src/DictationApp.Windows     net8.0-windows class library
   Native/         NativeMethods (P/Invoke), WindowHelper
   Hotkey/         LowLevelKeyboardHook, HotkeyService, WinKeySuppressor
@@ -66,8 +66,12 @@ build/make_icon.py, build/app.ico, build/pack.ps1
   latest settings.
 - **HotkeyChord** stores virtual-key codes, normalises left/right modifiers, sorts modifiers first and renders
   names like `Ctrl+Win`. Up to three keys.
-- **AppRulesResolver** is pure: it takes the foreground context and the rule list and returns the effective
-  tone/level/paste mode plus which rule matched (for the log).
+- **AppRulesResolver** layers host overrides on process settings and defaults. It resolves each nullable option
+  separately. A tone change during capture recalculates the WhatsApp acronym default.
+- **CorrectionPairs** merges literal source phrases ignoring case. Host pairs override process pairs.
+  Both override global pairs. Settings merges edits with corrections saved while the window was open.
+- **WritingProfile** serialises version 1 JSON using camelCase keys and string enums.
+  Only terms with their stars, replacements and rules travel. Import validates the draft before merging.
 - **KeytermsSelector** and **CorrectionDiffer** are pure functions; the differ is a classic word-level LCS whose
   replaced runs become candidate terms. It sets the common start and end aside first and refuses a remaining
   stretch over 4,000 × 4,000 words (`IsTooLong`).
@@ -76,19 +80,23 @@ build/make_icon.py, build/app.ico, build/pack.ps1
   keep the index in sync. Migrations are SQL strings applied in a transaction with the version recorded in
   `schema_version`. Search turns free text into quoted prefix terms (`"isoni"*`), so user input can never break
   the FTS query syntax.
+- The nullable SQLite column `writing_options` stores the resolved hint, app corrections and writing switches.
+  Retry uses them with the saved tone, level and shortening flag. It reads current dictionary terms and global corrections.
+  Older records use empty options. `UpdateCostAsync` updates only the estimate when a late summary arrives.
 - **DpapiSecretStore** (Windows project) wraps `ProtectedData` in CurrentUser scope with app-specific entropy.
 
 ## Step 3: streaming transcriber
 
 - `SessionOptions.BuildQueryString()` emits `sample_rate`, `speech_model`, `encoding=pcm_s16le`, `format_turns`,
-  `keyterms_prompt` (JSON array), optional `prompt` (Pro only, ≤1750 chars), `language_codes` and the VAD/turn
-  tuning parameters.
+  `keyterms_prompt`, optional prompt, languages and turn settings. The agent’s `:manual` suffix is local.
+  The wire request uses the agent model ID with `mode=manual` and omits both turn silence thresholds.
 - `AssemblyAiStreamingTranscriber` wraps `ClientWebSocket`: `Authorization: <key>` header, a receive loop that
   reassembles fragmented text frames and dispatches `Begin`/`Turn`/`Termination`/error messages, and a
   `SemaphoreSlim` that serialises sends (ClientWebSocket allows one in-flight send).
-- Shutdown handshake, exactly as planned: 300 ms of silence → `ForceEndpoint` → wait for an `end_of_turn` Turn
-  (1.5 s if a turn is open, 400 ms otherwise) → `Terminate` → wait ≤1 s for `Termination`, all under a 2.5 s hard
-  cap, then `CloseOutputAsync`.
+- Automatic mode sends a 300 ms silence tail. Manual mode skips it. Both send `ForceEndpoint`,
+  wait for a closing turn and send `Terminate`. The handshake has a 2.5 s cap.
+  A confirmed closing turn lets processing proceed before billing if the audio backlog is at most 1.5 seconds.
+  Otherwise the orchestrator checks the summary. An unconfirmed ending goes to Retry.
 - `TranscriptAssembler` keeps a `SortedDictionary<turn_order, Turn>`; last delivery wins except that a closed turn
   is never replaced by a partial and a formatted final is never replaced by an unformatted one. `LiveText` and
   `FinalText` both include an open trailing partial (the plan's "trailing partial if the server never closed it").
@@ -112,16 +120,25 @@ build/make_icon.py, build/app.ico, build/pack.ps1
   orchestrator toasts once per run. Text blocks are read by type, never by position. (Version 0.1.0 used the
   AssemblyAI LLM Gateway; the user's account has no access to it, so 0.2.0 moved cleanup to Groq's free tier, and
   0.5.0 to Anthropic; settings files are migrated to the new model IDs each time, schema 4 for the last.)
-- `OutputValidator.Strip` removes code fences and surrounding quotes; `Validate` applies the banned-prefix and
-  length-ratio rules (skipped for inputs under 20 characters where ratios are meaningless).
-- `PostProcessorRouter` sends None+Neutral to `PassthroughPostProcessor` (regex normaliser only, no network).
+- `PostProcessorRouter` handles ordinary None plus Neutral locally. Explicit shortening, custom hints and
+  History previews always request remote cleanup. A confirmed single connection can also finish simple replies locally.
+  The fast path limits replies to 120 characters and 16 words. It excludes Formal, High, commands and complex speech.
+- `OutputValidator` checks introductions, length and word overlap. `DetailGuard` compares quantities, units,
+  date words, negations and list items after accounting for recognised corrections and numbering.
+- `WritingRules` protects recognised literal spans and selected keyterms. Local cleanup applies spoken commands.
+  Both local and accepted model output get a single pass of phrase substitutions and optional final period removal.
+  For a Concise rule, the model is asked to write phrases out. The app applies enabled abbreviations locally.
+  It rejects edits that introduce recognised disabled shortenings. Tab alone retains its separate shortening prompt.
 
 ## Step 5: state machine and orchestrator
 
 - `DictationStateMachine` uses Stateless with explicit `Permit`/`Ignore` for every trigger in every state, so an
   unexpected event can never throw. It has no clock: whether a release was a tap (`Tap`, cancel) or a hold
   (`ChordUp`, finish) comes from the hotkey service. Escape is permitted only in Arming and Recording.
-- `DictationOrchestrator` (a `BackgroundService`) owns one session at a time:
+- `DictationOrchestrator` owns one microphone recording and can keep one earlier dictation finishing.
+  Each session owns its state machine. Only the current session publishes the Flow bar state.
+  A new recording can begin after capture ends during finalisation, cleanup or insertion.
+  Its delivery waits for the previous task. Retry and Re-insert require an idle recorder and no pending delivery.
   1. **ChordDown** → start the WAV sink and the microphone first (anything said before it starts is lost; frames
      go into an unbounded channel), then open the socket with a 3 s timeout, then capture the foreground context
      (window, process, title, editable, elevated, URL: 100 ms or more in browsers) and resolve the app rule.
@@ -134,11 +151,11 @@ build/make_icon.py, build/app.ico, build/pack.ps1
   4. **Finalising**: stop capture, complete the channel, wait ≤1.5 s for the tail to drain, run the handshake
      under the 2.5 s cap. The WAV is finished (sizes written) only after its record is saved, so a crash before
      that leaves the "unfinished" marker that the next start recovers.
-  5. **PostProcessing**: router → LLM or passthrough. Failure yields raw text and the "cleanup skipped" badge.
-  6. **Inserting**: re-capture the foreground; one delivery step (also used by History's Re-insert) pastes if
-     editable and not elevated, else copies with a toast, copies after a failed paste, and forgets the spacing
-     memory of a window the text did not reach; clipboard writers take turns behind one gate. Then the history
-     record is written and dictionary use counts bumped. Insertion takes no cancellation token.
+  5. **PostProcessing** applies the router. Remote failure retains local formatting.
+  6. **Inserting** checks the destination again. A different window or browser host gets a fresh rule lookup.
+     A change in writing settings or a newer session taking over sends moved text to the clipboard for review.
+     Other compatible targets use their own paste shortcut. Clipboard delivery runs under a gate without cancellation.
+     The record is saved before waiting for any remaining billing summary.
 - Faults at any point keep the WAV, write a Failed record and toast; `MicrophoneAccessDeniedException` gets a
   toast that deep-links to the Windows privacy page. A watcher warns after 2 s of all-silent frames. When the host
   stops (Quit, sign-out) the session saves what it has as a Failed "Interrupted" record, without network calls.
@@ -150,8 +167,8 @@ build/make_icon.py, build/app.ico, build/pack.ps1
 
 ## Step 6: Windows adapters
 
-- **P/Invoke**: a single `NativeMethods` file declares the ~25 functions and structs used (hook, message pump,
-  SendInput, foreground/thread info, clipboard sequence, process token, window styles, monitor info).
+- **P/Invoke** declarations live in `NativeMethods` and `ClipboardService`.
+  The hook ignores the app’s marked paste events even when automation input is enabled.
 - **Keyboard hook**: `SetWindowsHookEx(WH_KEYBOARD_LL)` on a dedicated above-normal-priority thread running
   `GetMessage`. The callback marshals `KBDLLHOOKSTRUCT`, calls a filter delegate and returns 1 to swallow or
   `CallNextHookEx` otherwise, inside a try/catch so nothing can escape into the hook chain. A timer posts a
@@ -182,14 +199,15 @@ build/make_icon.py, build/app.ico, build/pack.ps1
   `PROCESS_QUERY_LIMITED_INFORMATION`, queries `TokenElevation`, and treats access-denied on the token as
   elevated. `ForegroundContextProvider` reads the omnibox by its accessible name per browser, falling back to the
   first Edit whose value looks like a URL.
-- **Clipboard**: every operation runs on a new STA thread (`Clipboard` requires STA and OLE) with 10 retries on
-  `CLIPBRD_E_CANT_OPEN`. The snapshot keeps UnicodeText, Text, HTML, RTF, DIB and FileDrop; streams are copied to
-  byte arrays so they survive the thread. `ClipboardPasteInserter` sets the text, sends key-ups for any modifier
-  still physically held, restores the target to the foreground (`AttachThreadInput` trick) and checks that it is in
-  front (else CopiedOnly), sends Ctrl+V with scan codes and checks `SendInput` injected every event (else
-  CopiedOnly), waits 250 ms plus a stable `GetClipboardSequenceNumber`, then reads the text before the caret: it
-  restores the snapshot when that ends like the pasted text (and the sequence number still equals the one after our
-  own set), and otherwise leaves the dictation on the clipboard (`LeftOnClipboard`).
+- **Clipboard** operations run on STA threads. The app snapshots supported formats and writes text under
+  one native clipboard lock. It preserves Unicode and ANSI text, locale, HTML, RTF, DIB, PNG and file lists.
+  It stops if the sequence changes before the paste or no available format can be saved.
+  A focus switch or held modifiers trigger a 30 ms settling delay before the caret check.
+  After sending the paste shortcut, `PasteVerification` schedules the first check after 20 ms.
+  It allows 350 ms for slow targets. These settings describe scheduling. Actual latency varies.
+  A changed reading with a matching suffix allows immediate restoration.
+  An unconfirmed paste retains the text for manual use. The app checks the sequence under lock before
+  restoring or trimming joining whitespace. `PreserveClipboard` prevents a second fallback write.
 
 ## Step 7: WPF app
 
@@ -214,6 +232,9 @@ build/make_icon.py, build/app.ico, build/pack.ps1
   token (proves the AssemblyAI key) and then a tiny completion with every model of the cleanup chain, reporting
   each separately.
 
+- Settings previews use the draft rules and local formatter. History’s **Clean again** calls `RecleanAsync`
+  with the saved transcript and no audio. Changing selection cancels the request. Copying the preview leaves History unchanged.
+
 ## Step 8: tests
 
 Runnable with `dotnet test DictationApp.sln` (CI runs both projects; counts are not kept here because they change
@@ -229,7 +250,7 @@ with every fix):
   invoking the hook's filter delegate directly with a fake clock and fake timers (no real hook), the tray icon's
   retry schedule.
 - Not covered by automated tests: real microphones, UI Automation against real apps, the actual paste into other
-  processes, the tray and windows (`--smoke` constructs them), and AssemblyAI/Groq themselves; see the
+  processes, the tray and windows (`--smoke` constructs them), and live AssemblyAI or Anthropic services. See the
   [manual checklist](manual-test-checklist.md).
 
 ## Step 9: packaging and release
@@ -248,7 +269,7 @@ dotnet run --project src/DictationApp -- --simulate sample.wav --delay 5   # ful
 dotnet run --project src/DictationApp                                      # tray app
 ```
 
-What was verified during the build, in this order:
+The following observations are from the original build. They do not measure 0.7.0.
 
 1. `dotnet test`: all green.
 2. `--stream-test`: a real session with four turns, ~960 ms connect latency, 890 ms handshake, exact text.

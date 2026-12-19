@@ -229,6 +229,20 @@ later. It was the first such failure in two weeks of logs; the start before it t
 |---|---|---|
 | "Make the audio button in the felix chat use DictationApp on the phone instead of google" (the Android app, 0.4.0) | Android only. The phone's `DictationOrchestrator` gains a session for another app (`CallerRequest`), whose text is handed back to that app instead of inserted; the Windows app has no counterpart and needs none. | No Windows app asks DictationApp for words: on Windows, dictation goes into whatever field has focus. |
 
+## Version 0.7.0
+
+| Decision | Reason |
+|---|---|
+| Allow one recording to overlap an earlier dictation that has stopped capturing audio. Keep delivery ordered. | A slow cleanup should not cost the first words of the next recording. |
+| Keep Universal-3.5 Pro as the default. Offer automatic and manual turns on the real-time agent. | Manual turns can skip the silence tail. Compare recordings before choosing a model. |
+| Start cleanup on a verified closing turn when the audio backlog is small. Reconcile late billing separately. | A billing delay need not block delivery. Unconfirmed endings still go to Retry. |
+| Format eligible replies locally. Check remote edits for changed details. | Short replies may already be complete. Quantities, dates, negations and lists need extra checks. |
+| Resolve each app setting independently and save resolved options with each new record. | Host rules can override one preference. Retry can recover the chosen style after a rule changes. |
+| Ask before saving a correction as an automatic replacement. Use a separate portable profile. | Learning a spelling and rewriting a phrase have different effects. The profile excludes credentials and history. |
+| Recheck the destination and clipboard before pasting. Restore supported clipboard contents after a verified read. | Early confirmation avoids a fixed wait. A fresh copy must survive. A changed writing context merits review. |
+| Store only the browser host for new records. Omit window titles and rule targets from session start logs. | App rules only need the host. Paths, queries and titles can contain private text. |
+| Let History request a fresh cleanup without replaying the WAV. | A preview allows another edit without replacing the original record or requiring retained audio. |
+
 ## Scope changes
 
 - 2026-09-22: the Android companion app was dropped at the user's request; only the Windows app is delivered.
