@@ -31,7 +31,9 @@ public sealed record SessionOptions
 
     public bool FormatTurns { get; init; } = true;
 
-    public bool IsPro => SpeechModel.Contains("pro", StringComparison.OrdinalIgnoreCase);
+    public bool Manual => SpeechModel == Settings.AppSettings.SpeechModelAgentManual;
+
+    public bool IsPro => Manual || SpeechModel is Settings.AppSettings.SpeechModelAgent or Settings.AppSettings.SpeechModelPro;
 
     public string BuildQueryString()
     {
@@ -42,7 +44,12 @@ public sealed record SessionOptions
         }
 
         Add("sample_rate", SampleRate.ToString(System.Globalization.CultureInfo.InvariantCulture));
-        Add("speech_model", SpeechModel);
+        Add("speech_model", Manual ? Settings.AppSettings.SpeechModelAgent : SpeechModel);
+        if (Manual)
+        {
+            Add("mode", "manual");
+        }
+
         Add("encoding", Encoding);
         if (FormatTurns)
         {
@@ -65,12 +72,12 @@ public sealed record SessionOptions
             Add("language_codes", LanguageCodes);
         }
 
-        if (MinTurnSilenceMs is { } min)
+        if (!Manual && MinTurnSilenceMs is { } min)
         {
             Add("min_turn_silence", min.ToString(System.Globalization.CultureInfo.InvariantCulture));
         }
 
-        if (MaxTurnSilenceMs is { } max)
+        if (!Manual && MaxTurnSilenceMs is { } max)
         {
             Add("max_turn_silence", max.ToString(System.Globalization.CultureInfo.InvariantCulture));
         }

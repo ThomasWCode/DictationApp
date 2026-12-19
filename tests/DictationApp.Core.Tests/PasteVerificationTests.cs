@@ -1,9 +1,53 @@
 using DictationApp.Core.Insertion;
+using Microsoft.Extensions.Time.Testing;
 
 namespace DictationApp.Core.Tests;
 
 public class PasteVerificationTests
 {
+    [Fact]
+    public async Task Confirmation_returns_on_the_first_verified_read()
+    {
+        var clock = new FakeTimeProvider();
+        var attempts = 0;
+        var confirmation = PasteVerification.WaitForConfirmationAsync("text", "", () => false, () =>
+        {
+            attempts++;
+            return "text";
+        }, CancellationToken.None, clock);
+
+        clock.Advance(TimeSpan.FromMilliseconds(20));
+        Assert.True(await confirmation.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Equal(1, attempts);
+    }
+
+    [Fact]
+    public async Task A_copy_during_readback_prevents_restoration()
+    {
+        var clock = new FakeTimeProvider();
+        var changed = false;
+        var confirmation = PasteVerification.WaitForConfirmationAsync("text", "", () => changed, () =>
+        {
+            changed = true;
+            return "text";
+        }, CancellationToken.None, clock);
+
+        clock.Advance(TimeSpan.FromMilliseconds(20));
+        Assert.False(await confirmation.WaitAsync(TimeSpan.FromSeconds(2)));
+    }
+
+    [Fact]
+    public async Task An_unreadable_target_keeps_the_clipboard_for_a_slow_paste()
+    {
+        var clock = new FakeTimeProvider();
+        var confirmation = PasteVerification.WaitForConfirmationAsync("text", null, () => false,
+            () => throw new InvalidOperationException(), CancellationToken.None, clock);
+        clock.Advance(TimeSpan.FromMilliseconds(349));
+        Assert.False(confirmation.IsCompleted);
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        Assert.False(await confirmation.WaitAsync(TimeSpan.FromSeconds(2)));
+    }
+
     [Theory]
     [InlineData("See you on Tuesday.", "Hi. ", "day.", true)]
     [InlineData("See you on Tuesday.", "Hi. ", "ay.￼", true)]   // a rich editor's paragraph object after the text

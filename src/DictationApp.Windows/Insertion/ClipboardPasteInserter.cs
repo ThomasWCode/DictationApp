@@ -24,10 +24,6 @@ namespace DictationApp.Windows.Insertion;
 /// </summary>
 public sealed class ClipboardPasteInserter : ITextInserter
 {
-    public static readonly TimeSpan PasteSettle = TimeSpan.FromMilliseconds(250);
-    public static readonly TimeSpan SequenceStable = TimeSpan.FromMilliseconds(100);
-    public static readonly TimeSpan SequenceMaxWait = TimeSpan.FromMilliseconds(600);
-
     private static readonly int[] ModifierKeys =
     [
         HotkeyChord.VkLControl, HotkeyChord.VkRControl, HotkeyChord.VkLShift, HotkeyChord.VkRShift,
@@ -52,13 +48,10 @@ public sealed class ClipboardPasteInserter : ITextInserter
             return new InsertionResult(InsertionOutcome.Inserted);
         }
 
-        ClipboardSnapshot? snapshot;
-        uint seqAfterSet;
+        ClipboardSnapshot snapshot;
         try
         {
-            snapshot = await _clipboard.SnapshotAsync(ct).ConfigureAwait(false);
-            await _clipboard.SetTextAsync(text, ct).ConfigureAwait(false);
-            seqAfterSet = NativeMethods.GetClipboardSequenceNumber();
+            snapshot = await _clipboard.PreparePasteAsync(text, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -67,61 +60,88 @@ public sealed class ClipboardPasteInserter : ITextInserter
         catch (Exception ex)
         {
             _logger.LogError(ex, "Paste insertion failed");
-            return new InsertionResult(InsertionOutcome.Failed, ex.Message);
+            return new InsertionResult(InsertionOutcome.Failed, ex.Message, PreserveClipboard: true);
         }
 
-        // From here the text is on the clipboard: every early return leaves it there for the user to paste.
+        bool Changed() => NativeMethods.GetClipboardSequenceNumber() != snapshot.Sequence;
+
+        async Task<InsertionResult> UnconfirmedAsync(string reason, bool sent = false)
+        {
+            if (Changed())
+            {
+                return sent ? new InsertionResult(InsertionOutcome.Inserted, PreserveClipboard: true)
+                    : new InsertionResult(InsertionOutcome.Failed, "The clipboard changed before the paste.", PreserveClipboard: true);
+            }
+
+            if (char.IsWhiteSpace(text[0]))
+            {
+                try
+                {
+                    await _clipboard.RestoreAsync(snapshot, text.TrimStart(), ct).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _logger.LogWarning(ex, "Could not remove the joining whitespace from the clipboard");
+                }
+            }
+
+            return new InsertionResult(sent ? InsertionOutcome.Inserted : InsertionOutcome.CopiedOnly, reason,
+                LeftOnClipboard: sent, PreserveClipboard: true);
+        }
+
         var app = string.IsNullOrEmpty(target.ProcessName) ? "the app" : target.ProcessName;
         var expected = target.WindowHandle != 0 ? target.WindowHandle : NativeMethods.GetForegroundWindow();
         if (expected == 0 || !NativeMethods.IsWindow(expected))
         {
             _logger.LogInformation("Paste target window is gone; text left on the clipboard");
-            return new InsertionResult(InsertionOutcome.CopiedOnly, $"{app} was closed, text copied");
+            return await UnconfirmedAsync($"{app} was closed, text copied").ConfigureAwait(false);
         }
 
-        ReleaseHeldModifiers();
+        var releasedModifiers = ReleaseHeldModifiers();
+        var switchingFocus = NativeMethods.GetForegroundWindow() != expected;
         if (!EnsureForeground(expected, app))
         {
-            return new InsertionResult(InsertionOutcome.CopiedOnly, $"Could not bring {app} to the front, text copied");
+            return await UnconfirmedAsync($"Could not bring {app} to the front, text copied").ConfigureAwait(false);
         }
 
-        await Task.Delay(30, ct).ConfigureAwait(false);
+        if (releasedModifiers || switchingFocus)
+        {
+            await Task.Delay(30, ct).ConfigureAwait(false);
+        }
+
         // The paste is confirmed only when this changes to end with the pasted text: text that already ends the same
         // way must not pass for a paste the target ignored.
         var beforePaste = _foreground.ReadTextBeforeCaret(target with { WindowHandle = expected });
         if (NativeMethods.GetForegroundWindow() != expected)
         {
             _logger.LogInformation("Focus left {Process} just before the paste; text left on the clipboard", app);
-            return new InsertionResult(InsertionOutcome.CopiedOnly, $"Focus left {app} before the paste, text copied");
+            return await UnconfirmedAsync($"Focus left {app} before the paste, text copied").ConfigureAwait(false);
+        }
+
+        if (Changed())
+        {
+            return new InsertionResult(InsertionOutcome.Failed, "The clipboard changed before the paste.", PreserveClipboard: true);
         }
 
         if (!SendPaste(pasteMode))
         {
             ReleaseHeldModifiers(); // a partial Ctrl+V may have left Ctrl or Shift down
             _logger.LogInformation("Windows blocked the paste keystrokes for {Process}; text left on the clipboard", app);
-            return new InsertionResult(InsertionOutcome.CopiedOnly, $"Windows blocked the paste into {app}, text copied");
+            return await UnconfirmedAsync($"Windows blocked the paste into {app}, text copied").ConfigureAwait(false);
         }
 
         try
         {
-            await Task.Delay(PasteSettle, ct).ConfigureAwait(false);
-            var stableSeq = await WaitForStableSequenceAsync(ct).ConfigureAwait(false);
-            if (stableSeq != seqAfterSet)
+            var confirmed = await PasteVerification.WaitForConfirmationAsync(text, beforePaste, Changed,
+                () => _foreground.ReadTextBeforeCaret(target with { WindowHandle = expected }), ct).ConfigureAwait(false);
+            if (confirmed)
             {
-                _logger.LogInformation("Clipboard changed by another app after paste; leaving it alone");
+                await _clipboard.RestoreAsync(snapshot, null, ct).ConfigureAwait(false);
                 return new InsertionResult(InsertionOutcome.Inserted);
             }
 
-            var readBack = _foreground.ReadTextBeforeCaret(target with { WindowHandle = expected });
-            if (!PasteVerification.LooksPasted(text, beforePaste, readBack))
-            {
-                var why = beforePaste is null || readBack is null ? "not readable" : readBack == beforePaste ? "unchanged" : "text differs";
-                _logger.LogInformation("Paste into {Process} could not be confirmed ({ReadBack}); text left on the clipboard as well", app, why);
-                return new InsertionResult(InsertionOutcome.Inserted, $"Pasted into {app}; also on the clipboard, as the paste could not be confirmed", LeftOnClipboard: true);
-            }
-
-            await _clipboard.RestoreAsync(snapshot, ct).ConfigureAwait(false);
-            return new InsertionResult(InsertionOutcome.Inserted);
+            _logger.LogInformation("Paste into {Process} could not be confirmed", app);
+            return await UnconfirmedAsync($"Could not confirm the paste into {app}. Text also copied.", sent: true).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -131,12 +151,12 @@ public sealed class ClipboardPasteInserter : ITextInserter
         {
             // The paste was delivered; only putting the previous clipboard back failed.
             _logger.LogWarning(ex, "Pasted, but the previous clipboard could not be restored");
-            return new InsertionResult(InsertionOutcome.Inserted, "The previous clipboard contents could not be restored", LeftOnClipboard: true);
+            return new InsertionResult(InsertionOutcome.Inserted, "The previous clipboard contents could not be restored", LeftOnClipboard: true, PreserveClipboard: true);
         }
     }
 
     /// <summary>The user is still lifting fingers off the chord; a held Ctrl or Win would corrupt Ctrl+V.</summary>
-    public static void ReleaseHeldModifiers()
+    public static bool ReleaseHeldModifiers()
     {
         var ups = new List<NativeMethods.INPUT>();
         foreach (var vk in ModifierKeys)
@@ -149,9 +169,11 @@ public sealed class ClipboardPasteInserter : ITextInserter
 
         if (ups.Count > 0)
         {
-            NativeMethods.SendKeys([.. ups]);
+            SendPasteKeys([.. ups]);
             Thread.Sleep(15);
         }
+
+        return ups.Count > 0;
     }
 
     /// <summary>Sends the paste chord; false when Windows injected fewer keystrokes than asked (UIPI, secure desktop).</summary>
@@ -174,6 +196,17 @@ public sealed class ClipboardPasteInserter : ITextInserter
                 NativeMethods.KeyInput((ushort)'V', true),
                 NativeMethods.KeyInput(HotkeyChord.VkLControl, true),
             };
+        return SendPasteKeys(inputs);
+    }
+
+    private static bool SendPasteKeys(NativeMethods.INPUT[] inputs)
+    {
+        // The low-level hook recognises our own events even when automation keys are accepted.
+        for (var i = 0; i < inputs.Length; i++)
+        {
+            inputs[i].u.ki.dwExtraInfo = 0x44504354;
+        }
+
         return NativeMethods.SendKeys(inputs) == inputs.Length;
     }
 
@@ -215,28 +248,5 @@ public sealed class ClipboardPasteInserter : ITextInserter
         }
 
         return ok;
-    }
-
-    private static async Task<uint> WaitForStableSequenceAsync(CancellationToken ct)
-    {
-        var last = NativeMethods.GetClipboardSequenceNumber();
-        var stableSince = Environment.TickCount64;
-        var deadline = stableSince + (long)SequenceMaxWait.TotalMilliseconds;
-        while (Environment.TickCount64 < deadline)
-        {
-            await Task.Delay(25, ct).ConfigureAwait(false);
-            var now = NativeMethods.GetClipboardSequenceNumber();
-            if (now != last)
-            {
-                last = now;
-                stableSince = Environment.TickCount64;
-            }
-            else if (Environment.TickCount64 - stableSince >= SequenceStable.TotalMilliseconds)
-            {
-                break;
-            }
-        }
-
-        return last;
     }
 }

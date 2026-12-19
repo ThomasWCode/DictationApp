@@ -106,7 +106,7 @@ public sealed class SettingsEditTracker
     internal static bool SameTerm(string a, string b) => string.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase);
 
     private static string Snapshot(IEnumerable<AppRule> rules) =>
-        JsonSerializer.Serialize(rules.Select(r => new { r.ProcessGlob, r.UrlHost, r.Tone, r.Level, r.PasteMode, r.Hint, r.Enabled }));
+        JsonSerializer.Serialize(rules);
 }
 
 /// <summary>A dictionary term renamed or (un)starred in the Settings window, identified by its text when loaded.</summary>

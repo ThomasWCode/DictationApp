@@ -50,41 +50,53 @@
         </ListView.View>
       </ListView>
       <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" Background="{StaticResource BorderBrush}" />
-      <Grid Grid.Column="2" Margin="14,10" DataContext="{Binding}">
-        <Grid.RowDefinitions>
-          <RowDefinition Height="Auto" />
-          <RowDefinition Height="Auto" />
-          <RowDefinition Height="*" />
-          <RowDefinition Height="Auto" />
-          <RowDefinition Height="*" />
-          <RowDefinition Height="Auto" />
-        </Grid.RowDefinitions>
-        <WrapPanel Grid.Row="0" Margin="0,0,0,8">
-          <Button Content="{Binding IsPlaying, Converter={StaticResource PlayLabel}}" Command="{Binding PlayOrStopCommand}" IsEnabled="{Binding CanPlay}" />
-          <Button Content="Copy" Command="{Binding CopyCommand}" />
-          <Button Content="Re-insert" Command="{Binding ReInsertCommand}" ToolTip="Hides this window and pastes into the window that gets focus" />
-          <Button Content="Retry" Command="{Binding RetryCommand}" IsEnabled="{Binding CanRetry}" ToolTip="Re-stream the stored audio (failed or pending dictations)" />
-          <Button Content="Undo AI edit" Command="{Binding UndoAiEditCommand}" IsEnabled="{Binding CanUndo}" ToolTip="Copies the raw transcript so you can paste it over the cleaned text" />
-          <Button Content="Delete" Command="{Binding DeleteCommand}" />
-        </WrapPanel>
-        <TextBlock Grid.Row="1" Style="{StaticResource Heading}" Text="Inserted text" />
-        <TextBox Grid.Row="2" Text="{Binding Selected.InsertedText, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AcceptsReturn="True" />
-        <TextBlock Grid.Row="3" Style="{StaticResource Heading}" Text="Raw transcript" Margin="0,10,0,8" />
-        <TextBox Grid.Row="4" Text="{Binding Selected.RawTranscript, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AcceptsReturn="True" Foreground="{StaticResource MutedTextBrush}" />
-        <StackPanel Grid.Row="5" Margin="0,8,0,0">
-          <TextBlock Foreground="{StaticResource MutedTextBrush}" FontSize="11" TextWrapping="Wrap">
-            <Run Text="{Binding Selected.WindowTitle, Mode=OneWay}" />
-          </TextBlock>
-          <TextBlock Foreground="{StaticResource MutedTextBrush}" FontSize="11" TextWrapping="Wrap">
-            <Run Text="Tone " /><Run Text="{Binding Selected.Tone, Mode=OneWay}" />
-            <Run Text=" · Cleanup " /><Run Text="{Binding Selected.Level, Mode=OneWay}" />
-            <Run Text=" · Model " /><Run Text="{Binding Selected.LlmModel, Mode=OneWay, TargetNullValue=none}" />
-            <Run Text=" · Audio " /><Run Text="{Binding Selected.DurationMs, Mode=OneWay, StringFormat='{}{0} ms'}" />
-            <Run Text=" · Cost $" /><Run Text="{Binding Selected.CostEstimate, Mode=OneWay, StringFormat='{}{0:0.0000}', TargetNullValue=0}" />
-          </TextBlock>
-          <TextBlock Foreground="{StaticResource RecordingBrush}" FontSize="11" TextWrapping="Wrap" Text="{Binding Selected.FailureReason, Mode=OneWay}" Visibility="{Binding Selected.FailureReason, Converter={StaticResource NullToVisibility}}" />
-        </StackPanel>
-      </Grid>
+      <ScrollViewer Grid.Column="2" Margin="14,10" VerticalScrollBarVisibility="Auto">
+        <Grid MinHeight="470" Height="{Binding ViewportHeight, RelativeSource={RelativeSource AncestorType=ScrollViewer}}">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+          </Grid.RowDefinitions>
+          <WrapPanel Grid.Row="0" Margin="0,0,0,8">
+            <Button Content="{Binding IsPlaying, Converter={StaticResource PlayLabel}}" Command="{Binding PlayOrStopCommand}" IsEnabled="{Binding CanPlay}" />
+            <Button Content="Copy" Command="{Binding CopyCommand}" />
+            <Button Content="Re-insert" Command="{Binding ReInsertCommand}" ToolTip="Hides this window and pastes into the window that gets focus" />
+            <Button Content="Retry" Command="{Binding RetryCommand}" IsEnabled="{Binding CanRetry}" ToolTip="Re-stream the stored audio (failed or pending dictations)" />
+            <Button Content="Undo AI edit" Command="{Binding UndoAiEditCommand}" IsEnabled="{Binding CanUndo}" ToolTip="Copies the raw transcript so you can paste it over the cleaned text" />
+            <Button Content="Delete" Command="{Binding DeleteCommand}" />
+          </WrapPanel>
+          <TextBlock Grid.Row="1" Style="{StaticResource Heading}" Text="Inserted text" />
+          <TextBox Grid.Row="2" Text="{Binding Selected.InsertedText, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AcceptsReturn="True" />
+          <TextBlock Grid.Row="3" Style="{StaticResource Heading}" Text="Raw transcript" Margin="0,10,0,8" />
+          <TextBox Grid.Row="4" Text="{Binding Selected.RawTranscript, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AcceptsReturn="True" Foreground="{StaticResource MutedTextBrush}" />
+          <StackPanel Grid.Row="5" Margin="0,8,0,0">
+            <WrapPanel>
+              <Button Content="Clean again" Command="{Binding RecleanCommand}" ToolTip="Send the saved transcript for cleanup. Keeps the original text and uses no audio."/>
+              <CheckBox Content="Concise" IsChecked="{Binding Concise}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+              <Button Content="Copy preview" Command="{Binding CopyPreviewCommand}" Visibility="{Binding Preview, Converter={StaticResource NullToVisibility}}" />
+            </WrapPanel>
+            <TextBox Text="{Binding Preview, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="96" VerticalScrollBarVisibility="Auto"
+                     Visibility="{Binding Preview, Converter={StaticResource NullToVisibility}}"/>
+          </StackPanel>
+          <StackPanel Grid.Row="6" Margin="0,8,0,0">
+            <TextBlock Foreground="{StaticResource MutedTextBrush}" FontSize="11" TextWrapping="Wrap">
+              <Run Text="{Binding Selected.WindowTitle, Mode=OneWay}" />
+            </TextBlock>
+            <TextBlock Foreground="{StaticResource MutedTextBrush}" FontSize="11" TextWrapping="Wrap">
+              <Run Text="Tone " /><Run Text="{Binding Selected.Tone, Mode=OneWay}" />
+              <Run Text=" · Cleanup " /><Run Text="{Binding Selected.Level, Mode=OneWay}" />
+              <Run Text=" · Model " /><Run Text="{Binding Selected.LlmModel, Mode=OneWay, TargetNullValue=none}" />
+              <Run Text=" · Audio " /><Run Text="{Binding Selected.DurationMs, Mode=OneWay, StringFormat='{}{0} ms'}" />
+              <Run Text=" · Cost $" /><Run Text="{Binding Selected.CostEstimate, Mode=OneWay, StringFormat='{}{0:0.0000}', TargetNullValue=0}" />
+            </TextBlock>
+            <TextBlock Foreground="{StaticResource RecordingBrush}" FontSize="11" TextWrapping="Wrap" Text="{Binding Selected.FailureReason, Mode=OneWay}" Visibility="{Binding Selected.FailureReason, Converter={StaticResource NullToVisibility}}" />
+          </StackPanel>
+        </Grid>
+      </ScrollViewer>
     </Grid>
   </DockPanel>
 </Window>

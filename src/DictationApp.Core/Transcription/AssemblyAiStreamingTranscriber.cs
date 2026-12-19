@@ -36,6 +36,7 @@ public sealed class AssemblyAiStreamingTranscriber : IStreamingTranscriber
     private volatile TaskCompletionSource<bool>? _endOfTurnTcs;
 
     // Formatted turns were asked for: an unformatted closing turn is followed by its formatted version.
+    private bool _manual;
     private volatile bool _formatTurns = true;
     private volatile bool _hasOpenTurn;
 
@@ -78,6 +79,7 @@ public sealed class AssemblyAiStreamingTranscriber : IStreamingTranscriber
     {
         var key = _keys.GetApiKey() ?? throw new InvalidOperationException("No AssemblyAI API key is configured.");
         _formatTurns = options.FormatTurns;
+        _manual = options.Manual;
         Interlocked.Exchange(ref _minTurnSilenceMs, options.MinTurnSilenceMs ?? DefaultMinTurnSilenceMs);
         var ws = new ClientWebSocket();
         ws.Options.SetRequestHeader("Authorization", key);
@@ -163,8 +165,11 @@ public sealed class AssemblyAiStreamingTranscriber : IStreamingTranscriber
         try
         {
             // 1. Silence tail so the server's VAD sees the end of speech.
-            var silence = new byte[AudioFrame.SampleRate * 2 * (int)SilenceTail.TotalMilliseconds / 1000];
-            await SendAudioAsync(silence, token).ConfigureAwait(false);
+            if (!_manual)
+            {
+                var silence = new byte[AudioFrame.SampleRate * 2 * (int)SilenceTail.TotalMilliseconds / 1000];
+                await SendAudioAsync(silence, token).ConfigureAwait(false);
+            }
 
             // 2. ForceEndpoint and wait for the closing Turn.
             // The server handles ForceEndpoint after every frame sent before it, so its end of the turn open now covers

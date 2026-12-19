@@ -10,10 +10,13 @@ namespace DictationApp.Dictionary;
 public sealed partial class CandidateTerm : ObservableObject
 {
     [ObservableProperty] private bool _selected = true;
+    [ObservableProperty] private bool _replace;
 
     public required string From { get; init; }
 
     public required string To { get; init; }
+
+    public bool CanReplace => From.Length > 0 && !From.Contains("=>", StringComparison.Ordinal);
 }
 
 /// <summary>
@@ -40,6 +43,8 @@ public sealed partial class CorrectionViewModel : ObservableObject
     public event Action? RequestClose;
 
     public ObservableCollection<CandidateTerm> Candidates { get; } = [];
+
+    partial void OnEditedTextChanged(string value) => Candidates.Clear();
 
     public async Task LoadAsync()
     {
@@ -74,17 +79,19 @@ public sealed partial class CorrectionViewModel : ObservableObject
                 continue;
             }
 
-            Candidates.Add(new CandidateTerm { From = c.From, To = to });
+            var from = c.From.Trim().Trim('.', ',', '!', '?', ';', ':', '"', '“', '”');
+            Candidates.Add(new CandidateTerm { From = from, To = to });
         }
 
-        Status = Candidates.Count == 0 ? "No word changes found." : $"{Candidates.Count} candidate term{(Candidates.Count == 1 ? string.Empty : "s")}. Untick any you do not want.";
+        Status = Candidates.Count == 0 ? "No word changes found." : "Select the spellings and replacements you want to save.";
     }
 
     [RelayCommand]
     private async Task AddSelectedAsync()
     {
         var terms = Candidates.Where(c => c.Selected).Select(c => c.To).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        if (terms.Count == 0)
+        var pairs = Candidates.Where(c => c.Replace && c.CanReplace).Select(c => $"{c.From} => {c.To}").ToArray();
+        if (terms.Count == 0 && pairs.Length == 0)
         {
             Status = "Nothing selected.";
             return;
@@ -92,6 +99,11 @@ public sealed partial class CorrectionViewModel : ObservableObject
 
         await _settings.UpdateAsync(s =>
         {
+            if (pairs.Length > 0)
+            {
+                s.Replacements = CorrectionPairs.Merge(s.Replacements, string.Join("\n", pairs));
+            }
+
             foreach (var term in terms)
             {
                 if (!s.Dictionary.Any(t => string.Equals(t.Term, term, StringComparison.OrdinalIgnoreCase)))
@@ -108,7 +120,7 @@ public sealed partial class CorrectionViewModel : ObservableObject
             await _history.UpdateAsync(_record);
         }
 
-        Status = $"Added {terms.Count} term{(terms.Count == 1 ? string.Empty : "s")} to the dictionary.";
+        Status = "Saved the selected corrections.";
         RequestClose?.Invoke();
     }
 }

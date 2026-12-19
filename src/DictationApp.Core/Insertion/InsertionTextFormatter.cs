@@ -1,3 +1,6 @@
+using System.Text.RegularExpressions;
+using DictationApp.Core.Cleanup;
+
 namespace DictationApp.Core.Insertion;
 
 /// <summary>Where the character before an insertion was learned from.</summary>
@@ -40,7 +43,7 @@ public readonly record struct FormattedInsertion(string Text, SpacingBasis Basis
 /// Otherwise what we inserted last per window handle stands in for it; that memory expires so a stale entry
 /// cannot mis-space tomorrow's text.
 /// </summary>
-public sealed class InsertionTextFormatter
+public sealed partial class InsertionTextFormatter
 {
     /// <summary>
     /// Stands in for a character that shows but is not known (one Backspace left, or a key whose character the layout did
@@ -161,14 +164,32 @@ public sealed class InsertionTextFormatter
         }
 
         var prev = string.IsNullOrEmpty(previousTail) ? '\0' : previousTail[^1];
+        if (prev != '\0' && !char.IsWhiteSpace(prev) && ListStart().IsMatch(text))
+        {
+            return "\n" + text;
+        }
+
         var s = text;
         var needsSpace = prev != '\0' && !char.IsWhiteSpace(prev) && char.IsLetterOrDigit(s[0]) && prev != '(' && prev != '[' && prev != '"' && prev != '\'';
-        var afterSentenceEnd = prev is '.' or '!' or '?' or '\n';
-        if (afterSentenceEnd && char.IsLetter(s[0]) && char.IsLower(s[0]))
+        var afterSentenceEnd = prev is '.' or '!' or '?' or '\n' or '\r';
+        if (afterSentenceEnd && char.IsLower(s[0]) && !KeepCase(s))
         {
             s = char.ToUpperInvariant(s[0]) + s[1..];
         }
 
         return needsSpace ? " " + s : s;
     }
+
+    private static bool KeepCase(string text)
+    {
+        var token = FirstToken().Match(text).Value.TrimEnd('.', ',', '!', '?', ':', ';', ')', '”', '’');
+        return WritingRules.IsAcronym(token) || token.Any(c => char.IsUpper(c) || char.IsDigit(c)
+            || c is '_' or '@' or '/' or '.' or ':' or '=' or '(' or '\u005C');
+    }
+
+    [GeneratedRegex(@"^\S+")]
+    private static partial Regex FirstToken();
+
+    [GeneratedRegex(@"^(?:[-*•]|[0-9]{1,3}[.)])[ \t]+\S")]
+    private static partial Regex ListStart();
 }

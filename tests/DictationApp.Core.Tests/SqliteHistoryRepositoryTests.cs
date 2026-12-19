@@ -75,12 +75,17 @@ public sealed class SqliteHistoryRepositoryTests : IDisposable
     {
         var record = Record("long words", "Short.");
         record.Shortened = true;
+        record.WritingOptions = "saved hint";
         var id = await _repo.InsertAsync(record);
         Assert.True((await _repo.GetAsync(id))!.Shortened);
 
         record.Shortened = false;
         await _repo.UpdateAsync(record);
-        Assert.False((await _repo.GetAsync(id))!.Shortened);
+        await _repo.UpdateCostAsync(id, 1.25m);
+        var saved = (await _repo.GetAsync(id))!;
+        Assert.False(saved.Shortened);
+        Assert.Equal("saved hint", saved.WritingOptions);
+        Assert.Equal(1.25m, saved.CostEstimate);
     }
 
     [Fact]

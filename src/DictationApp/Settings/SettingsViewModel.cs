@@ -72,9 +72,15 @@ public sealed partial class SettingsViewModel : ObservableObject
     // Dictionary
     [ObservableProperty] private string _newTerm = string.Empty;
     [ObservableProperty] private DictionaryTerm? _selectedTerm;
+    [ObservableProperty] private string _replacements = string.Empty;
+    private string _savedReplacements = string.Empty;
 
     // Rules
     [ObservableProperty] private AppRule? _selectedRule;
+    [ObservableProperty] private string _previewProcess = "WhatsApp";
+    [ObservableProperty] private string _previewUrl = string.Empty;
+    [ObservableProperty] private string _previewInput = "By the way, see you tomorrow.";
+    [ObservableProperty] private string _previewResult = string.Empty;
 
     // History & privacy
     [ObservableProperty] private bool _storeAudio;
@@ -120,7 +126,8 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     public ObservableCollection<AppRule> AppRules { get; } = [];
 
-    public IReadOnlyList<string> SpeechModels { get; } = [AppSettings.SpeechModelPro, AppSettings.SpeechModelStandard];
+    public IReadOnlyList<string> SpeechModels { get; } =
+        [AppSettings.SpeechModelPro, AppSettings.SpeechModelStandard, AppSettings.SpeechModelAgent, AppSettings.SpeechModelAgentManual];
 
     public IReadOnlyList<Tone> Tones { get; } = Enum.GetValues<Tone>();
 
@@ -159,6 +166,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         KeepMicrophoneListening = s.KeepMicrophoneListening;
         HistoryRetention = s.HistoryRetention;
         AudioRetention = s.AudioRetention;
+        Replacements = _savedReplacements = s.Replacements;
         Dictionary.Clear();
         foreach (var t in s.Dictionary.OrderByDescending(t => t.Starred).ThenBy(t => t.Term))
         {
@@ -213,11 +221,28 @@ public sealed partial class SettingsViewModel : ObservableObject
         }
 
         _edits.TrackStyle(latest.DefaultTone, latest.DefaultCleanupLevel);
+        if (latest.Replacements != _savedReplacements && CorrectionPairs.IsValid(Replacements))
+        {
+            Replacements = CorrectionPairs.ApplyEdits(_savedReplacements, Replacements, latest.Replacements);
+            _savedReplacements = latest.Replacements;
+        }
     });
 
     [RelayCommand]
     private async Task SaveAsync()
     {
+        if (!CorrectionPairs.IsValid(Replacements) || AppRules.Any(r => !CorrectionPairs.IsValid(r.Replacements)))
+        {
+            MessageBox.Show("Check Dictionary and App rules. Use one correction per line in the form misheard => intended.", "DictationApp");
+            return;
+        }
+
+        if (AppRules.Any(r => string.IsNullOrWhiteSpace(r.ProcessGlob) == string.IsNullOrWhiteSpace(r.UrlHost)))
+        {
+            MessageBox.Show("Enter either a process name or a URL host in each app rule. Use separate rows for different targets.", "DictationApp");
+            return;
+        }
+
         if (!HotkeyChord.TryParse(HotkeyText, out var chord))
         {
             HotkeyError = "Unrecognised hotkey. Use names such as Ctrl+Win, Ctrl+Alt, F8 or CapsLock.";
@@ -269,6 +294,7 @@ public sealed partial class SettingsViewModel : ObservableObject
                 s.KeepMicrophoneListening = KeepMicrophoneListening;
                 s.HistoryRetention = HistoryRetention;
                 s.AudioRetention = AudioRetention;
+                s.Replacements = CorrectionPairs.ApplyEdits(_savedReplacements, Replacements, s.Replacements);
                 edits.ApplyTo(s); // default tone and level, hotkey, dictionary terms and app rules
             });
 
@@ -360,7 +386,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             // cleanup endpoint is used as typed, saved or not.
             if (anthropicKey.Length == 0)
             {
-                parts.Add("Anthropic: no key (cleanup levels fall back to raw text).");
+                parts.Add("Anthropic: no key (only local formatting is available).");
             }
             else
             {
@@ -482,10 +508,39 @@ public sealed partial class SettingsViewModel : ObservableObject
     [RelayCommand]
     private void AddRule()
     {
-        // A new rule starts from the current defaults so the user only changes what should differ for this app.
-        var rule = new AppRule { ProcessGlob = "newapp", Tone = DefaultTone, Level = DefaultCleanupLevel };
+        // Unset values inherit the process rule or Style defaults.
+        var rule = new AppRule();
         AppRules.Add(rule);
         SelectedRule = rule;
+    }
+
+    partial void OnSelectedRuleChanged(AppRule? value) => RefreshPreviewTarget();
+
+    public void RefreshPreviewTarget()
+    {
+        PreviewResult = "";
+        if (SelectedRule is not { } value)
+        {
+            return;
+        }
+
+        var process = value.ProcessGlob?.Replace("*", "").Replace("?", "x");
+        PreviewProcess = string.IsNullOrWhiteSpace(process) ? "chrome" : process;
+        PreviewUrl = value.UrlHost ?? "";
+    }
+
+    [RelayCommand]
+    private void Preview()
+    {
+        var context = ForegroundContext.Unknown with { ProcessName = PreviewProcess.Trim(), Url = PreviewUrl.Trim() };
+        var rule = AppRulesResolver.Resolve(context, AppRules, DefaultTone, DefaultCleanupLevel, _store.Current.PasteMode);
+        var request = new PostProcessRequest(rule.Level, rule.Tone, KeytermsSelector.Select(Dictionary), context.ProcessName,
+            context.Url, rule.Hint, Concise: rule.Concise, RuleShortening: rule.Concise, Fast: rule.Fast, Acronyms: rule.Acronyms, ClipWords: rule.ClipWords,
+            OmitPeriod: rule.OmitPeriod, Replacements: CorrectionPairs.Merge(Replacements, rule.Replacements));
+        static string State(bool enabled) => enabled ? "on" : "off";
+        PreviewResult = $"{rule.MatchedBy} · {rule.Tone} · {rule.Level} · {rule.PasteMode}\n" +
+            $"Acronyms {State(rule.Acronyms)} · Clip words {State(rule.ClipWords)} · Omit period {State(rule.OmitPeriod)} · " +
+            $"Concise {State(rule.Concise)} · Fast {State(rule.Fast)}\n" + WritingRules.Format(PreviewInput, request);
     }
 
     [RelayCommand]

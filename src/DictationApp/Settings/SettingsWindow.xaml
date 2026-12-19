@@ -73,7 +73,7 @@
             <PasswordBox x:Name="ApiKeyBox" PasswordChanged="ApiKeyBox_OnPasswordChanged" />
             <TextBlock Margin="0,4,0,0" Foreground="{StaticResource MutedTextBrush}" Visibility="{Binding HasStoredKey, Converter={StaticResource BoolToVisibility}}" Text="An AssemblyAI key is stored." />
             <TextBlock Text="Anthropic API key (cleanup and tone)" Style="{StaticResource Heading}" Margin="0,16,0,8" />
-            <TextBlock Style="{StaticResource Hint}" Text="Used for cleanup levels and tones, from the Claude Console (console.anthropic.com). Cleanup with Claude Haiku 5.5 costs about $0.0001 a dictation. Leave empty to keep the stored key or to use the ANTHROPIC_API_KEY environment variable. Without any key the raw transcript is inserted." />
+            <TextBlock Style="{StaticResource Hint}" Text="Used for cleanup levels and tones, from the Claude Console (console.anthropic.com). Leave empty to keep the stored key or to use the ANTHROPIC_API_KEY environment variable. Without a key only local formatting runs." />
             <PasswordBox x:Name="AnthropicKeyBox" PasswordChanged="AnthropicKeyBox_OnPasswordChanged" />
             <TextBlock Margin="0,4,0,0" Foreground="{StaticResource MutedTextBrush}" Visibility="{Binding HasAnthropicKey, Converter={StaticResource BoolToVisibility}}" Text="An Anthropic key is stored." />
             <DockPanel Margin="0,8,0,0">
@@ -101,7 +101,7 @@
               <TextBlock Grid.Row="3" Grid.Column="0" Text="Fallback models" VerticalAlignment="Center" />
               <TextBox Grid.Row="3" Grid.Column="1" Text="{Binding LlmFallbackModels, UpdateSourceTrigger=PropertyChanged}" Margin="0,3" />
             </Grid>
-            <TextBlock Style="{StaticResource Hint}" Text="universal-3-5-pro (~$0.45/h) supports the personal dictionary and formatted turns; universal-streaming (~$0.15/h) is cheaper. Cleanup models are tried in order when one fails, is overloaded or is rate-limited. Default: claude-haiku-5-5 with no fallbacks; any Claude model ID works (for example claude-sonnet-5-5). The endpoint is Anthropic's API unless you point it at a proxy." />
+            <TextBlock Style="{StaticResource Hint}" Text="The real-time agent uses automatic turns by default. Choose the :manual variant to end the turn when you stop dictating. Cleanup tries the fallback models in order when a model fails or is unavailable." />
           </StackPanel>
         </ScrollViewer>
       </TabItem>
@@ -157,11 +157,11 @@
             <RadioButton Content="Casual" IsChecked="{Binding DefaultTone, Converter={StaticResource EnumToBool}, ConverterParameter=Casual}" />
           </StackPanel>
           <TextBlock Text="Default cleanup level" Style="{StaticResource Heading}" Margin="0,18,0,8" />
-          <RadioButton Content="None: spoken commands only, no AI call" IsChecked="{Binding DefaultCleanupLevel, Converter={StaticResource EnumToBool}, ConverterParameter=None}" />
+          <RadioButton Content="None: local formatting only unless a tone or shortening needs AI" IsChecked="{Binding DefaultCleanupLevel, Converter={StaticResource EnumToBool}, ConverterParameter=None}" />
           <RadioButton Content="Light: remove fillers and false starts, fix punctuation, rejoin sentences split by pauses" IsChecked="{Binding DefaultCleanupLevel, Converter={StaticResource EnumToBool}, ConverterParameter=Light}" />
           <RadioButton Content="Medium: also fix grammar and break up genuinely run-on sentences" IsChecked="{Binding DefaultCleanupLevel, Converter={StaticResource EnumToBool}, ConverterParameter=Medium}" />
           <RadioButton Content="High: also tighten wording and add paragraphs" IsChecked="{Binding DefaultCleanupLevel, Converter={StaticResource EnumToBool}, ConverterParameter=High}" />
-          <TextBlock Style="{StaticResource Hint}" Margin="0,10,0,0" Text="Light and above rejoin a sentence the transcriber cut in two where you paused to think (the AI is told where each pause was). App rules override these per application. None + Neutral never calls the LLM. If the LLM is unavailable the raw transcript is inserted and the Flow bar shows 'cleanup skipped'." />
+          <TextBlock Style="{StaticResource Hint}" Margin="0,10,0,0" Text="App rules can override these settings. Short replies can use local formatting. None with Neutral runs locally unless you request shortening or add a custom AI hint. Local corrections still apply when cleanup is unavailable." />
           <TextBlock Text="Memory" Style="{StaticResource Heading}" Margin="0,18,0,8" />
           <CheckBox Content="Remember tone and cleanup changes made during a dictation (arrow keys or chips)" IsChecked="{Binding RememberStyleChanges}" />
           <TextBlock Style="{StaticResource Hint}" Text="A change made while an app rule applied updates that rule; otherwise it becomes the new default above. Untick to make changes apply to one dictation only." />
@@ -170,50 +170,88 @@
 
       <!-- Dictionary -->
       <TabItem Header="Dictionary">
-        <DockPanel Margin="18,14">
-          <TextBlock DockPanel.Dock="Top" Text="Personal dictionary" Style="{StaticResource Heading}" />
-          <TextBlock DockPanel.Dock="Top" Style="{StaticResource Hint}" Text="Names, acronyms and drug names are sent to AssemblyAI as keyterms (up to 100, starred first) and to the cleanup model as spellings to preserve." />
-          <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
-            <Button DockPanel.Dock="Right" Content="Add" Command="{Binding AddTermCommand}" Margin="8,0,0,0" />
-            <TextBox Text="{Binding NewTerm, UpdateSourceTrigger=PropertyChanged}" KeyDown="NewTerm_OnKeyDown" />
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <DockPanel Margin="18,14" MinHeight="455">
+            <TextBlock DockPanel.Dock="Top" Text="Personal dictionary" Style="{StaticResource Heading}" />
+            <TextBlock DockPanel.Dock="Top" Style="{StaticResource Hint}" Text="Names, acronyms and drug names are sent to AssemblyAI as keyterms (up to 100, starred first) and to the cleanup model as spellings to preserve." />
+            <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+              <Button DockPanel.Dock="Right" Content="Add" Command="{Binding AddTermCommand}" Margin="8,0,0,0" />
+              <TextBox Text="{Binding NewTerm, UpdateSourceTrigger=PropertyChanged}" KeyDown="NewTerm_OnKeyDown" />
+            </DockPanel>
+            <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,8,0,0">
+              <Button Content="Remove selected" Command="{Binding RemoveTermCommand}" CommandParameter="{Binding SelectedTerm}" />
+              <Button Content="Correct last dictation…" Click="CorrectLast_OnClick" />
+            </StackPanel>
+            <StackPanel DockPanel.Dock="Bottom">
+              <TextBlock Text="Corrections for all apps" Style="{StaticResource Heading}" Margin="0,8,0,0"/>
+              <TextBlock Style="{StaticResource Hint}" Text="One pair per line, for example key board => keyboard. Delete a line to remove it."/>
+              <TextBox Text="{Binding Replacements, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" Height="70" VerticalScrollBarVisibility="Auto"/>
+              <WrapPanel Margin="0,6,0,0">
+                <Button Content="Import profile…" Click="Import_OnClick" />
+                <Button Content="Export profile…" Click="Export_OnClick" />
+              </WrapPanel>
+              <TextBlock Style="{StaticResource Hint}" Text="Profiles include terms, corrections and app rules including hints. Keep this file private. Import replaces matching corrections and rules."/>
+            </StackPanel>
+            <DataGrid x:Name="Terms" ItemsSource="{Binding Dictionary}" SelectedItem="{Binding SelectedTerm}" Height="150">
+              <DataGrid.Columns>
+                <DataGridCheckBoxColumn Header="★" Binding="{Binding Starred, UpdateSourceTrigger=PropertyChanged}" Width="40" />
+                <DataGridTextColumn Header="Term" Binding="{Binding Term}" Width="*" />
+                <DataGridTextColumn Header="Used" Binding="{Binding UseCount}" IsReadOnly="True" Width="60" />
+                <DataGridTextColumn Header="Added" Binding="{Binding AddedAt, StringFormat=d}" IsReadOnly="True" Width="100" />
+              </DataGrid.Columns>
+            </DataGrid>
           </DockPanel>
-          <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,8,0,0">
-            <Button Content="Remove selected" Command="{Binding RemoveTermCommand}" CommandParameter="{Binding SelectedTerm}" />
-            <Button Content="Correct last dictation…" Click="CorrectLast_OnClick" />
-          </StackPanel>
-          <DataGrid ItemsSource="{Binding Dictionary}" SelectedItem="{Binding SelectedTerm}">
-            <DataGrid.Columns>
-              <DataGridCheckBoxColumn Header="★" Binding="{Binding Starred, UpdateSourceTrigger=PropertyChanged}" Width="40" />
-              <DataGridTextColumn Header="Term" Binding="{Binding Term}" Width="*" />
-              <DataGridTextColumn Header="Used" Binding="{Binding UseCount}" IsReadOnly="True" Width="60" />
-              <DataGridTextColumn Header="Added" Binding="{Binding AddedAt, StringFormat=d}" IsReadOnly="True" Width="100" />
-            </DataGrid.Columns>
-          </DataGrid>
-        </DockPanel>
+        </ScrollViewer>
       </TabItem>
 
       <!-- App rules -->
       <TabItem Header="App rules">
-        <DockPanel Margin="18,14">
-          <TextBlock DockPanel.Dock="Top" Text="Per-application settings" Style="{StaticResource Heading}" />
-          <TextBlock DockPanel.Dock="Top" Style="{StaticResource Hint}" Text="Empty by default: every app uses the tone and cleanup level from the Style tab. Add an app here to give it different settings. Match by process name (wildcards * and ?, e.g. OUTLOOK, ms-teams) or by browser tab host (e.g. mail.google.com). A URL rule beats a process rule; the first match of each kind wins." />
-          <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,8,0,0">
-            <Button Content="Add app" Command="{Binding AddRuleCommand}" />
-            <Button Content="Remove selected" Command="{Binding RemoveRuleCommand}" CommandParameter="{Binding SelectedRule}" />
-            <Button Content="Remove all" Command="{Binding ResetRulesCommand}" />
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <StackPanel Style="{StaticResource Tab}">
+            <TextBlock Text="Per-application settings" Style="{StaticResource Heading}" />
+            <TextBlock Style="{StaticResource Hint}" Text="Empty by default: every app uses the tone and cleanup level from the Style tab. Add an app here to give it different settings. Match by process name (wildcards * and ?, e.g. OUTLOOK, ms-teams) or by browser tab host (e.g. mail.google.com). A URL rule beats a process rule; the first match of each kind wins." />
+            <StackPanel Orientation="Horizontal" Margin="0,4,0,8">
+              <Button Content="Add app" Command="{Binding AddRuleCommand}" />
+              <Button Content="Remove selected" Command="{Binding RemoveRuleCommand}" CommandParameter="{Binding SelectedRule}" />
+              <Button Content="Remove all" Command="{Binding ResetRulesCommand}" />
+            </StackPanel>
+            <DataGrid ItemsSource="{Binding AppRules}" SelectedItem="{Binding SelectedRule}" Height="120" CanUserSortColumns="False" CellEditEnding="Rules_OnCellEditEnding">
+              <DataGrid.Columns>
+                <DataGridCheckBoxColumn Header="On" Binding="{Binding Enabled, UpdateSourceTrigger=PropertyChanged}" Width="40" />
+                <DataGridTextColumn Header="Process" Binding="{Binding ProcessGlob}" Width="110" x:Name="ProcessColumn" />
+                <DataGridTextColumn Header="URL host" Binding="{Binding UrlHost}" Width="140" x:Name="UrlColumn" />
+                <DataGridComboBoxColumn Header="Tone" SelectedValueBinding="{Binding Tone}" Width="80" x:Name="ToneColumn" />
+                <DataGridComboBoxColumn Header="Cleanup" SelectedValueBinding="{Binding Level}" Width="80" x:Name="LevelColumn" />
+                <DataGridComboBoxColumn Header="Paste" SelectedValueBinding="{Binding PasteMode}" Width="90" x:Name="PasteColumn" />
+                <DataGridTextColumn Header="Hint for the AI" Binding="{Binding Hint}" Width="*" MinWidth="105" />
+              </DataGrid.Columns>
+            </DataGrid>
+            <TextBlock Style="{StaticResource Heading}" Text="Selected rule" Margin="0,10,0,0"/>
+            <TextBlock Style="{StaticResource Hint}" Text="A dash inherits the setting. Fast replies are on by default. Casual WhatsApp messages also use acronyms. Clipped words apply to Casual only."/>
+            <StackPanel DataContext="{Binding SelectedRule}" Visibility="{Binding Converter={StaticResource NullToVisibility}}">
+              <WrapPanel>
+                <CheckBox Margin="0,4,16,4" Content="Acronyms" IsThreeState="True" IsChecked="{Binding Acronyms}" />
+                <CheckBox Margin="0,4,16,4" Content="Clip words" IsThreeState="True" IsChecked="{Binding ClipWords}" />
+                <CheckBox Margin="0,4,16,4" Content="Omit final period" IsThreeState="True" IsChecked="{Binding OmitPeriod}" />
+                <CheckBox Margin="0,4,16,4" Content="Concise" IsThreeState="True" IsChecked="{Binding Concise}" />
+                <CheckBox Margin="0,4,16,4" Content="Fast replies" IsThreeState="True" IsChecked="{Binding Fast}" />
+              </WrapPanel>
+              <TextBlock Style="{StaticResource Hint}" Text="Corrections for this app override matching dictionary corrections. Use one misheard => intended pair per line."/>
+              <TextBox Text="{Binding Replacements, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" Height="60" VerticalScrollBarVisibility="Auto"/>
+            </StackPanel>
+            <TextBlock Style="{StaticResource Heading}" Text="Try a process and optional URL" Margin="0,10,0,4"/>
+            <DockPanel>
+              <TextBox DockPanel.Dock="Left" Width="155" Text="{Binding PreviewProcess, UpdateSourceTrigger=PropertyChanged}" ToolTip="Process name"/>
+              <TextBox Text="{Binding PreviewUrl, UpdateSourceTrigger=PropertyChanged}" ToolTip="URL or host" Margin="6,0,0,0"/>
+            </DockPanel>
+            <DockPanel Margin="0,6,0,0">
+              <Button DockPanel.Dock="Right" Content="Preview" Command="{Binding PreviewCommand}" Margin="6,0,0,0"/>
+              <TextBox Text="{Binding PreviewInput, UpdateSourceTrigger=PropertyChanged}" ToolTip="Sample transcript"/>
+            </DockPanel>
+            <TextBlock Style="{StaticResource Hint}" Text="Shows the effective settings and local formatting only. No sample text is sent to the model."/>
+            <TextBlock Text="{Binding PreviewResult}" TextWrapping="Wrap"/>
           </StackPanel>
-          <DataGrid ItemsSource="{Binding AppRules}" SelectedItem="{Binding SelectedRule}">
-            <DataGrid.Columns>
-              <DataGridCheckBoxColumn Header="On" Binding="{Binding Enabled, UpdateSourceTrigger=PropertyChanged}" Width="40" />
-              <DataGridTextColumn Header="Process" Binding="{Binding ProcessGlob}" Width="110" />
-              <DataGridTextColumn Header="URL host" Binding="{Binding UrlHost}" Width="140" />
-              <DataGridComboBoxColumn Header="Tone" SelectedItemBinding="{Binding Tone}" Width="80" x:Name="ToneColumn" />
-              <DataGridComboBoxColumn Header="Cleanup" SelectedItemBinding="{Binding Level}" Width="80" x:Name="LevelColumn" />
-              <DataGridComboBoxColumn Header="Paste" SelectedItemBinding="{Binding PasteMode}" Width="90" x:Name="PasteColumn" />
-              <DataGridTextColumn Header="Hint for the AI" Binding="{Binding Hint}" Width="*" />
-            </DataGrid.Columns>
-          </DataGrid>
-        </DockPanel>
+        </ScrollViewer>
       </TabItem>
 
       <!-- History & privacy -->

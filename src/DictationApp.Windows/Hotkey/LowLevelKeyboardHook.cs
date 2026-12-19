@@ -136,6 +136,12 @@ public sealed class LowLevelKeyboardHook : IDisposable
                 var msg = (int)wParam;
                 var isDown = msg is NativeMethods.WM_KEYDOWN or NativeMethods.WM_SYSKEYDOWN;
                 var injected = (data.flags & (NativeMethods.LLKHF_INJECTED | NativeMethods.LLKHF_LOWER_IL_INJECTED)) != 0;
+                // Our paste must never become a release of a second dictation, even in automation mode.
+                if (injected && data.dwExtraInfo == 0x44504354)
+                {
+                    return NativeMethods.CallNextHookEx(_hook, nCode, wParam, lParam);
+                }
+
                 var ev = new KeyEvent((int)data.vkCode, isDown, injected, data.time);
                 if (Filter?.Invoke(ev) == true)
                 {

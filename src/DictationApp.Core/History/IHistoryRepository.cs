@@ -8,6 +8,9 @@ public interface IHistoryRepository
 
     Task UpdateAsync(DictationRecord record, CancellationToken ct = default);
 
+    /// <summary>Reconcile delayed billing without changing edits made since delivery.</summary>
+    Task UpdateCostAsync(long id, decimal cost);
+
     Task<DictationRecord?> GetAsync(long id, CancellationToken ct = default);
 
     /// <summary>Newest first. A null or blank query lists everything; otherwise FTS5 full-text search.</summary>

@@ -33,7 +33,7 @@ public static partial class OutputValidator
         "sorry", "i can't", "i cannot", "i'm unable", "i am unable", "unfortunately", "i won't",
     ];
 
-    public static ValidationResult Validate(string rawInput, string? modelOutput, bool concise = false)
+    public static ValidationResult Validate(string rawInput, string? modelOutput, bool concise = false, bool abbreviations = false)
     {
         if (modelOutput is null)
         {
@@ -59,8 +59,18 @@ public static partial class OutputValidator
             }
         }
 
-        var inputLen = Math.Max(1, rawInput.Trim().Length);
-        var ratio = (double)text.Length / inputLen;
+        var source = SpokenCommandNormaliser.Normalise(rawInput);
+        var answer = text;
+        if (concise || abbreviations)
+        {
+            source = ExpandShortenings(source);
+            answer = ExpandShortenings(answer);
+        }
+
+        var before = DetailGuard.Canonical(source);
+        var after = DetailGuard.Canonical(answer);
+        var inputLen = Math.Max(1, before.Length);
+        var ratio = (double)after.Length / inputLen;
         if (inputLen >= 20 && ratio > MaxLengthRatio)
         {
             return new ValidationResult(false, text, $"too-long:{ratio:0.00}");
@@ -73,13 +83,14 @@ public static partial class OutputValidator
 
         // Shortened, the speaker's "oh my god" may come back as "omg": both sides are compared written out, so a
         // transcript that already says "omg" or names Eve still matches itself.
-        var overlapOf = concise ? WordOverlap(ExpandShortenings(rawInput), ExpandShortenings(text)) : WordOverlap(rawInput, text);
+        var overlapOf = WordOverlap(before, after);
         if (overlapOf is { } overlap && overlap < MinWordOverlap)
         {
             return new ValidationResult(false, text, $"not-the-transcript:{overlap:0.00}");
         }
 
-        return new ValidationResult(true, text, null);
+        var issue = DetailGuard.Check(source, answer);
+        return new ValidationResult(issue is null, text, issue);
     }
 
     /// <summary>
@@ -141,7 +152,7 @@ public static partial class OutputValidator
 
     private static string Normalise(string s) => s.ToLowerInvariant().Replace('’', '\'').Replace('‘', '\'');
 
-    private static List<string> Words(string s)
+    internal static List<string> Words(string s)
     {
         var text = Normalise(s);
         foreach (var (pattern, replacement) in Contractions)

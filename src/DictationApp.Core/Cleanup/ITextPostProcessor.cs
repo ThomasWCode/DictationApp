@@ -9,7 +9,14 @@ public sealed record PostProcessRequest(
     string? AppHint,
     string? ModelOverride = null,
     string? PauseMarkedTranscript = null,
-    bool Concise = false);
+    bool Concise = false,
+    bool Fast = false,
+    bool Acronyms = false,
+    bool ClipWords = false,
+    bool OmitPeriod = false,
+    string Replacements = "",
+    bool ForceRemote = false,
+    bool RuleShortening = false);
 
 /// <param name="ConfigurationProblem">
 /// A settings problem that will recur on every dictation (rejected key, a model the key may not use, an unknown or
@@ -24,7 +31,8 @@ public sealed record PostProcessResult(
     int? CompletionTokens = null,
     string? ConfigurationProblem = null,
     int? CacheReadTokens = null,
-    int? CacheWriteTokens = null)
+    int? CacheWriteTokens = null,
+    bool Local = false)
 {
     public static PostProcessResult Passthrough(string text) => new(text, false, null, null);
 }
@@ -37,22 +45,34 @@ public interface ITextPostProcessor
     Task WarmUpAsync(CancellationToken ct) => Task.CompletedTask;
 }
 
-/// <summary>Spoken-command normalisation only; no network.</summary>
+/// <summary>Spoken commands and writing rules, without a model call.</summary>
 public sealed class PassthroughPostProcessor : ITextPostProcessor
 {
     public Task<PostProcessResult> ProcessAsync(string rawTranscript, PostProcessRequest request, CancellationToken ct) =>
-        Task.FromResult(PostProcessResult.Passthrough(SpokenCommandNormaliser.Normalise(rawTranscript)));
+        Task.FromResult(PostProcessResult.Passthrough(WritingRules.Format(rawTranscript, request)));
 }
 
-/// <summary>Sends None+Neutral to the passthrough (no network call) and everything else, shortening included, to the LLM.</summary>
+/// <summary>Keep None+Neutral and eligible fast replies local. Always send explicit re-cleans and shortening.</summary>
 public sealed class PostProcessorRouter(PassthroughPostProcessor passthrough, LlmPostProcessor llm) : ITextPostProcessor
 {
     public static bool NeedsLlm(CleanupLevel level, Tone tone) => level != CleanupLevel.None || tone != Tone.Neutral;
 
-    public Task<PostProcessResult> ProcessAsync(string rawTranscript, PostProcessRequest request, CancellationToken ct) =>
-        NeedsLlm(request.Level, request.Tone) || request.Concise
-            ? llm.ProcessAsync(rawTranscript, request, ct)
-            : passthrough.ProcessAsync(rawTranscript, request, ct);
+    public Task<PostProcessResult> ProcessAsync(string rawTranscript, PostProcessRequest request, CancellationToken ct)
+    {
+        if (request.ForceRemote || request.Concise || WritingRules.HasCustomHint(request))
+        {
+            return llm.ProcessAsync(rawTranscript, request, ct);
+        }
+
+        if (!NeedsLlm(request.Level, request.Tone))
+        {
+            return passthrough.ProcessAsync(rawTranscript, request, ct);
+        }
+
+        return WritingRules.CanFinishLocally(rawTranscript, request)
+            ? Task.FromResult(new PostProcessResult(WritingRules.Format(rawTranscript, request), false, null, null, Local: true))
+            : llm.ProcessAsync(rawTranscript, request, ct);
+    }
 
     /// <summary>Warmed whatever the style: the app rule that decides it is only known once the window lookup returns.</summary>
     public Task WarmUpAsync(CancellationToken ct) => llm.WarmUpAsync(ct);

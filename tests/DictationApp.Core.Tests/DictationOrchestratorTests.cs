@@ -488,6 +488,77 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
     }
 
     [Fact]
+    public void Manual_speech_uses_the_agent_without_automatic_silence_overrides()
+    {
+        var query = new SessionOptions { SpeechModel = AppSettings.SpeechModelAgentManual, MinTurnSilenceMs = 1000, MaxTurnSilenceMs = 3600 }.BuildQueryString();
+        Assert.Contains("speech_model=assemblyai-stt-3-7-realtime-agent&mode=manual", query);
+        Assert.DoesNotContain("turn_silence", query);
+    }
+
+    [Fact]
+    public async Task A_second_recording_starts_during_cleanup_and_delivers_in_order()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _post.Gate = gate;
+        await StartAsync();
+        _hotkey.PressChord();
+        _transcriber.CompleteConnect();
+        await WaitForState(DictationState.Recording);
+        _transcriber.RaiseTurn(0, "First.", true, true);
+        _hotkey.ReleaseChord();
+        await WaitFor(() => _post.LastRequest != null, "cleanup started");
+        _hotkey.PressChord();
+        await WaitForState(DictationState.Recording);
+        _post.Gate = null;
+        _transcriber.RaiseTurn(0, "Second.", true, true);
+        _hotkey.ReleaseChord();
+        await WaitForState(DictationState.Inserting);
+        Assert.Null(_inserter.LastText);
+        gate.SetResult();
+        await WaitForIdleSession();
+        Assert.Equal(new[] { "First.", "Second." }, _history.Records.Select(r => r.RawTranscript));
+    }
+
+    [Fact]
+    public async Task A_missing_summary_without_confirmed_turn_preserves_audio_for_retry()
+    {
+        _transcriber.NoTermination = true;
+        await StartAsync();
+        _hotkey.PressChord();
+        _transcriber.CompleteConnect();
+        await WaitForState(DictationState.Recording);
+        _capture.Emit(1);
+        _transcriber.RaiseTurn(0, "Partial", false);
+        _hotkey.ReleaseChord();
+        await WaitForIdleSession();
+        Assert.Null(_inserter.LastText);
+        Assert.True(Assert.Single(_history.Records).HasAudio);
+        Assert.Single(_retries.Scheduled);
+    }
+
+    [Fact]
+    public async Task Reclean_uses_saved_rules_and_does_not_replace_the_original()
+    {
+        await _settings.UpdateAsync(s => s.AppRules = [new Core.Rules.AppRule { ProcessGlob = "*", Acronyms = true, Hint = "chat" }]);
+        await StartAsync();
+        _hotkey.PressChord();
+        _transcriber.CompleteConnect();
+        await WaitForState(DictationState.Recording);
+        _transcriber.RaiseTurn(0, "By the way.", true, true);
+        _hotkey.ReleaseChord();
+        await WaitForIdleSession();
+        var record = Assert.Single(_history.Records);
+        await _settings.UpdateAsync(s => s.AppRules.Clear());
+        Assert.NotNull(await _orchestrator.RecleanAsync(record, true, CancellationToken.None));
+        Assert.True(_post.LastRequest!.Acronyms);
+        Assert.True(_post.LastRequest.ForceRemote);
+        Assert.True(_post.LastRequest.Concise);
+        Assert.Equal("chat", _post.LastRequest.AppHint);
+        Assert.False(record.Shortened);
+        Assert.Equal("By the way.", record.RawTranscript);
+    }
+
+    [Fact]
     public async Task Escape_after_the_release_is_ignored_and_the_dictation_finishes()
     {
         _post.Gate = new TaskCompletionSource();
@@ -1893,6 +1964,12 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
                 Records[i] = record;
             }
 
+            return Task.CompletedTask;
+        }
+
+        public Task UpdateCostAsync(long id, decimal cost)
+        {
+            Records.Single(r => r.Id == id).CostEstimate = cost;
             return Task.CompletedTask;
         }
 

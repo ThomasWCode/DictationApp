@@ -17,6 +17,42 @@ public static partial class ListFormatter
         ["eight"] = 8, ["nine"] = 9, ["ten"] = 10, ["eleven"] = 11, ["twelve"] = 12,
     };
 
+    private static readonly string[] Ordinals = "first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth".Split('|');
+    private static readonly Regex Natural = new(@"\b(" + string.Join("|", Ordinals.Concat(Words.Keys)) + @")\b[,:]?(?=\s+\S)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex Introduction = new(@"(?:[.:!?]|\b(?:list|steps|things|items|points|tasks|reasons|options))\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex Rank = new(@"^\s+(?:place|prize|class|name|time|day|year|person|choice|floor|half|attempt|priority|item|point)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    // Bare counts need punctuation after the markers. Ordinals also work with a clear lead-in or a third item.
+    private static List<(int Index, int Length, int Value)> NaturalMarkers(string text)
+    {
+        var markers = new List<(int Index, int Length, int Value)>();
+        foreach (Match m in Natural.Matches(text))
+        {
+            var word = m.Groups[1].Value.ToLowerInvariant();
+            var ordinal = Array.IndexOf(Ordinals, word) + 1;
+            var value = ordinal > 0 ? ordinal : Words[word];
+            if (value != markers.Count + 1 || (ordinal == 0 && m.Value[^1] is not (',' or ':')))
+            {
+                continue;
+            }
+
+            if ((value == 1 && m.Index > 0 && !Introduction.IsMatch(text[..m.Index])) ||
+                (ordinal > 0 && Rank.IsMatch(text[(m.Index + m.Length)..]) && m.Value[^1] is not (',' or ':')))
+            {
+                continue;
+            }
+
+            markers.Add((m.Index, m.Length, value));
+        }
+
+        if (markers.Count == 2 && markers[0].Index == 0 && text[..markers[1].Index].IndexOfAny([',', ':', '.', '!', '?']) < 0)
+        {
+            return [];
+        }
+
+        return markers;
+    }
+
     public static string Format(string text)
     {
         if (string.IsNullOrWhiteSpace(text))
@@ -30,7 +66,11 @@ public static partial class ListFormatter
             .ToList();
         if (markers.Count < 2)
         {
-            return text;
+            markers = NaturalMarkers(text);
+            if (markers.Count < 2)
+            {
+                return text;
+            }
         }
 
         // Collect ascending runs 1, 2, 3, ... in text order; a run of at least two markers is a list.
