@@ -54,7 +54,9 @@ well.
 
 AssemblyAI transcribes the audio. **Fast replies** can finish a short, complete response such as “Thanks!” locally.
 The app still uses remote cleanup for shortening, custom writing hints and **Clean again**.
-Formal tone, High cleanup, numbers, lists and self-corrections also rule out the fast reply shortcut.
+Formal tone, High cleanup and self-corrections also rule out the fast reply shortcut.
+Numbers and lists normally need remote cleanup. A simple spoken bullet list with a count and one word
+per item can finish locally, including a short heading such as “Packing list”.
 With **None** and **Neutral**, ordinary dictation uses local formatting.
 
 Remote cleanup uses OpenAI Responses or Anthropic Messages. The prompt tells the model to edit the transcript

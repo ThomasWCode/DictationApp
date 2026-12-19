@@ -32,6 +32,17 @@ public class QuantityCleanupTests
     }
 
     [Fact]
+    public void Fast_lists_require_simple_counted_items()
+    {
+        var request = new PostProcessRequest(CleanupLevel.Medium, Tone.Neutral, [], "editor", null, null, Fast: true);
+        Assert.True(WritingRules.CanFinishLocally(Packing, request));
+        Assert.False(WritingRules.CanFinishLocally(Packing, request with { Fast = false }));
+        Assert.False(WritingRules.CanFinishLocally(Packing, request with { Tone = Tone.Formal }));
+        Assert.False(WritingRules.CanFinishLocally(Packing + " Actually, make that four.", request));
+        Assert.False(WritingRules.CanFinishLocally("Bullet point two or three chargers. Bullet point 4 cables.", request));
+    }
+
+    [Fact]
     public void Bullet_counts_survive_local_and_remote_cleanup()
     {
         var request = new PostProcessRequest(CleanupLevel.Light, Tone.Neutral, [], "editor", null, null);

@@ -68,6 +68,9 @@ public static class WritingRules
     internal static bool HasCustomHint(PostProcessRequest request) =>
         request.AppHint?.Trim() is not (null or "" or "This is a chat message." or "This is an email." or "This is a document." or "This is a code editor." or "This is a terminal.");
 
+    // A short heading and a count plus a single item per bullet need no remote rewrite.
+    private static readonly Regex CountedBullets = new(@"\A(?:[\p{L} -]{1,48}:\n)?- [0-9]{1,6} [\p{L}-]+(?:\n- [0-9]{1,6} [\p{L}-]+){1,11}\z");
+
     // The transcriber has already punctuated a short reply. Let the model handle rewrites and joined turns.
     internal static bool CanFinishLocally(string text, PostProcessRequest request)
     {
@@ -79,6 +82,11 @@ public static class WritingRules
         }
 
         var reply = text.Trim();
+        if (reply.Length <= 512 && reply.Contains("bullet point", StringComparison.OrdinalIgnoreCase))
+        {
+            return CountedBullets.IsMatch(Format(reply, request));
+        }
+
         return reply.Length is > 1 and <= 120 && (reply[^1] is '.' or '!' or '?' || Reply.IsMatch(reply)) && reply.Any(char.IsLetter) &&
             reply.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length <= 16 && !Complex.IsMatch(reply) &&
             !SpecificDateOrCount.IsMatch(reply) && !DetailGuard.HasNumber(reply) && !SpokenCommandNormaliser.HasCommand(reply);
