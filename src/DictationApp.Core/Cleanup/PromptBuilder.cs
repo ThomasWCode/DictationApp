@@ -11,7 +11,8 @@ public sealed record PromptContext(
     string? Url,
     string? AppHint,
     bool PauseMarkers = false,
-    bool Concise = false);
+    bool Concise = false,
+    bool RuleShortening = false);
 
 /// <summary>Pure. Builds the system prompt for the cleanup call. Same wording as the Android app (golden copy in both test suites).</summary>
 public static partial class PromptBuilder
@@ -57,7 +58,7 @@ public static partial class PromptBuilder
         sb.AppendLine(ctx.Keyterms.Count == 0 ? "(none)" : string.Join(", ", ctx.Keyterms));
         if (ctx.Concise)
         {
-            sb.Append("5. Shorten: ").AppendLine(ConciseInstruction(ctx.Tone));
+            sb.Append("5. Shorten: ").AppendLine(ConciseInstruction(ctx.Tone, ctx.RuleShortening));
         }
         else
         {
@@ -83,7 +84,7 @@ public static partial class PromptBuilder
             sb.AppendLine("Make it as short as these rules allow, but never drop a detail.");
             sb.AppendLine();
             sb.AppendLine("Example:");
-            sb.AppendLine(ConciseExample(ctx.Tone));
+            sb.AppendLine(ConciseExample(ctx.Tone, ctx.RuleShortening));
         }
         else
         {
@@ -102,7 +103,7 @@ public static partial class PromptBuilder
     /// abbreviations in every tone; clipped words ("eve") only in Casual, where they read naturally (a WhatsApp message,
     /// say). Same wording as the Android app.
     /// </summary>
-    public static string ConciseInstruction(Tone tone)
+    public static string ConciseInstruction(Tone tone, bool ruleShortening = false)
     {
         var sb = new StringBuilder(1024);
         sb.Append("The speaker wants this shorter than they said it, as they would have written it. Remove what comes from ");
@@ -110,7 +111,14 @@ public static partial class PromptBuilder
         sb.Append("that add nothing, and long-winded phrasing (\"I was just wondering if you might be able to\" -> \"could you\"). ");
         sb.Append("Keep EVERY detail: every fact, name, number, date, time, place, request, question, reason and feeling the ");
         sb.Append("speaker gave, with times, dates and places in their words. Tighten their words; do not summarise in your own ");
-        sb.Append("words, and add nothing. Write spoken set ");
+        sb.Append("words, and add nothing. ");
+        if (ruleShortening)
+        {
+            // The app applies its own acronym and clipping settings after validating the reply.
+            return sb.Append("Keep phrases and words written out. Do not introduce abbreviations or clip words.").ToString();
+        }
+
+        sb.Append("Write spoken set ");
         sb.Append("phrases as their common abbreviations, always in lowercase, even at the start of a sentence (\"oh my god\" -> ");
         sb.Append("\"omg\", \"by the way\" -> \"btw\", \"to be honest\" -> \"tbh\", \"I don't know\" -> \"idk\").");
         if (tone == Tone.Casual)
@@ -143,10 +151,12 @@ public static partial class PromptBuilder
     public static string LowercaseAbbreviations(string text, IReadOnlyCollection<string>? keepAsIs = null) =>
         Abbreviations().Replace(text, m => keepAsIs?.Contains(m.Value) == true ? m.Value : m.Value.ToLowerInvariant());
 
-    private static string ConciseExample(Tone tone) =>
+    private static string ConciseExample(Tone tone, bool ruleShortening) =>
         "Input: oh my god so I was thinking um you know about the thing on saturday evening and I was just wondering if " +
         "you might be able to bring the speakers because ours are broken and the party starts at eight\n" +
-        (tone == Tone.Casual
+        (ruleShortening
+            ? "Output: Oh my god, could you bring the speakers on Saturday evening? Ours are broken and the party starts at 8."
+            : tone == Tone.Casual
             ? "Output: omg, could you bring the speakers on Saturday eve? Ours are broken and the party starts at 8."
             : "Output: omg, could you bring the speakers on Saturday evening? Ours are broken and the party starts at 8.");
 

@@ -12,6 +12,10 @@ public static partial class SpokenCommandNormaliser
     // A private-use character cannot collide with dictated text, unlike a word marker ("start from SCRATCH").
     private const string ScratchMarker = "\uE000";
 
+    internal static bool HasCommand(string text) =>
+        ScratchThat().IsMatch(text) || NewParagraph().IsMatch(text) || NewLine().IsMatch(text) ||
+        BulletPoint().IsMatch(text) || Punctuation().IsMatch(text);
+
     public static string Normalise(string text)
     {
         if (string.IsNullOrWhiteSpace(text))
@@ -23,13 +27,21 @@ public static partial class SpokenCommandNormaliser
         s = ScratchThat().Replace(s, ScratchMarker);
         s = NewParagraph().Replace(s, "\n\n");
         s = NewLine().Replace(s, "\n");
-        s = BulletPoint().Replace(s, "\n- ");
+        var bullets = BulletPoint().Matches(s);
+        if (bullets.Count != 0)
+        {
+            s = BulletPoint().Replace(s, "\n- ").TrimStart();
+            if (bullets.Count > 1 && s.EndsWith('.') && !s.EndsWith("..", StringComparison.Ordinal))
+            {
+                s = s[..^1];
+            }
+        }
         s = Punctuation().Replace(s, static m => PunctuationFor(m.Groups[1].Value));
-        s = ListFormatter.Format(s);
+        s = ListFormatter.Format(ResolveScratches(s));
         s = CollapseSpacesBeforePunctuation().Replace(s, "$1");
         s = SpaceAfterNewline().Replace(s, "\n");
         s = MultiSpace().Replace(s, " ");
-        s = CapitaliseAfterSentenceEnd(ResolveScratches(s));
+        s = CapitaliseAfterSentenceEnd(s);
         return s.Trim();
     }
 
@@ -110,19 +122,22 @@ public static partial class SpokenCommandNormaliser
         return sb.ToString();
     }
 
-    [GeneratedRegex(@"\bscratch that\b[.,]?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    // A command used as a noun ("this bullet point", "a full stop") stays in the prose.
+    private const string Command = @"(?<!\b(?:a|an|the|this|that|each|my|your|his|her|our|their|word|phrase|say|type|called|literal|about|of|first|second|last|next|another) )";
+
+    [GeneratedRegex(Command + @"\bscratch that\b[.,]?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ScratchThat();
 
-    [GeneratedRegex(@"\s*[.,]?\s*\bnew paragraph\b[.,]?\s*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\s*[.,]?\s*" + Command + @"\bnew paragraph\b[.,]?\s*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex NewParagraph();
 
-    [GeneratedRegex(@"\s*[.,]?\s*\b(?:new line|newline)\b[.,]?\s*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\s*[.,]?\s*" + Command + @"\b(?:new line|newline)\b[.,]?\s*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex NewLine();
 
-    [GeneratedRegex(@"\s*[.,]?\s*\bbullet point\b[.,]?\s*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\n?[ \t]*[.,:]?[ \t]*" + Command + @"\bbullet point\b[.,:]?[ \t]*(?=\S)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex BulletPoint();
 
-    [GeneratedRegex(@"\s*\b(period|full stop|comma|question mark|exclamation mark|exclamation point|colon|semicolon|semi colon|open paren|open parenthesis|open bracket|close paren|close parenthesis|close bracket)\b[.,]?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\s*" + Command + @"\b(period|full stop|comma|question mark|exclamation mark|exclamation point|colon|semicolon|semi colon|open paren|open parenthesis|open bracket|close paren|close parenthesis|close bracket)\b[.,]?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Punctuation();
 
     [GeneratedRegex(@"\s+([.,?!:;)])")]

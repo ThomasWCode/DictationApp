@@ -25,6 +25,8 @@ public sealed class AppSettings
 {
     public const string SpeechModelPro = "universal-3-5-pro";
     public const string SpeechModelStandard = "universal-streaming";
+    public const string SpeechModelAgent = "assemblyai-stt-3-7-realtime-agent";
+    public const string SpeechModelAgentManual = SpeechModelAgent + ":manual";
     public const string DefaultLlmBaseUrl = "https://api.anthropic.com";
     public const string DefaultLlmModel = "claude-haiku-5-5";
 
@@ -104,6 +106,8 @@ public sealed class AppSettings
     public bool AcceptInjectedKeys { get; set; }
 
     public List<DictionaryTerm> Dictionary { get; set; } = [];
+
+    public string Replacements { get; set; } = string.Empty;
 
     /// <summary>Per-app overrides. Empty by default: every app follows the Style defaults until the user adds one.</summary>
     public List<AppRule> AppRules { get; set; } = [];

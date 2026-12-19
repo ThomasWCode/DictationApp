@@ -10,6 +10,8 @@ public static class CostEstimator
 {
     private static readonly Dictionary<string, decimal> SttPerHour = new(StringComparer.OrdinalIgnoreCase)
     {
+        [Settings.AppSettings.SpeechModelAgent] = 0.45m,
+        [Settings.AppSettings.SpeechModelAgentManual] = 0.45m,
         ["universal-3-5-pro"] = 0.45m,
         ["universal-streaming"] = 0.15m,
     };

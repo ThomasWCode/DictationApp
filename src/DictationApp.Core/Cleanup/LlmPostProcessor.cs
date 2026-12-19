@@ -133,7 +133,7 @@ public sealed class LlmPostProcessor : ITextPostProcessor
 
     public async Task<PostProcessResult> ProcessAsync(string rawTranscript, PostProcessRequest request, CancellationToken ct)
     {
-        var fallback = SpokenCommandNormaliser.Normalise(rawTranscript);
+        var fallback = WritingRules.Format(rawTranscript, request);
         var key = _keys.GetLlmApiKey();
         if (string.IsNullOrEmpty(key))
         {
@@ -154,7 +154,7 @@ public sealed class LlmPostProcessor : ITextPostProcessor
             !string.Equals(marked, rawTranscript, StringComparison.Ordinal) &&
             !rawTranscript.Contains(TranscriptAssembler.PauseMarker, StringComparison.OrdinalIgnoreCase) ? marked : rawTranscript;
         var pauseMarkers = !ReferenceEquals(input, rawTranscript);
-        var systemPrompt = PromptBuilder.BuildSystemPrompt(new PromptContext(request.Level, request.Tone, request.Keyterms, request.AppName, request.Url, request.AppHint, pauseMarkers, request.Concise));
+        var systemPrompt = PromptBuilder.BuildSystemPrompt(new PromptContext(request.Level, request.Tone, request.Keyterms, request.AppName, request.Url, request.AppHint, pauseMarkers, request.Concise, request.RuleShortening));
 
         using var total = CancellationTokenSource.CreateLinkedTokenSource(ct);
         using var totalTimer = CancelAfter(total, TotalTimeout);
@@ -187,7 +187,12 @@ public sealed class LlmPostProcessor : ITextPostProcessor
                 }
 
                 // Markers removed first, so the checks see exactly the text that would be inserted.
-                var validation = OutputValidator.Validate(rawTranscript, pauseMarkers ? TranscriptAssembler.RemovePauseMarkers(content) : content, request.Concise);
+                var validation = OutputValidator.Validate(rawTranscript, pauseMarkers ? TranscriptAssembler.RemovePauseMarkers(content) : content, request.Concise, request.Acronyms || request.ClipWords);
+                if (validation.IsValid && WritingRules.IntroducesDisabledShortening(rawTranscript, validation.Text, request))
+                {
+                    validation = new ValidationResult(false, validation.Text, "disabled-shortening");
+                }
+
                 if (!validation.IsValid)
                 {
                     attempts.Add($"{model}:invalid-{validation.Reason}");
@@ -200,7 +205,7 @@ public sealed class LlmPostProcessor : ITextPostProcessor
                 var cacheWrite = (int)(message.Usage.CacheCreationInputTokens ?? 0);
                 Volatile.Write(ref _lastCallTicks, _time.GetTimestamp());
                 _logger.LogInformation("LLM cleanup via {Model} in {Elapsed} ms (level={Level}, tone={Tone}, pauses={Pauses}, stop={Stop}, tokens={Prompt}+{Completion}, cache read {Read} write {Write})", model, sw.ElapsedMilliseconds, request.Level, request.Tone, pauseMarkers, stop ?? "none", message.Usage.InputTokens, message.Usage.OutputTokens, cacheRead, cacheWrite);
-                var text = request.Concise ? PromptBuilder.LowercaseAbbreviations(validation.Text, request.Keyterms) : validation.Text;
+                var text = WritingRules.Finish(fallback, validation.Text, request);
                 return new PostProcessResult(text, true, model, null, (int)message.Usage.InputTokens, (int)message.Usage.OutputTokens, configurationProblem, cacheRead, cacheWrite);
             }
             catch (AnthropicApiException ex)

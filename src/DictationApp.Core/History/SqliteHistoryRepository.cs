@@ -60,9 +60,10 @@ public sealed class SqliteHistoryRepository : IHistoryRepository, IDisposable
         """
         ALTER TABLE dictations ADD COLUMN shortened INTEGER NOT NULL DEFAULT 0;
         """,
+        "ALTER TABLE dictations ADD COLUMN writing_options TEXT;",
     ];
 
-    private const string Columns = "id, created_at, updated_at, raw_transcript, cleaned_text, inserted_text, tone, level, process_name, window_title, url, duration_ms, audio_path, cost_estimate, status, llm_model, failure_reason, ai_edit_undone, shortened";
+    private const string Columns = "id, created_at, updated_at, raw_transcript, cleaned_text, inserted_text, tone, level, process_name, window_title, url, duration_ms, audio_path, cost_estimate, status, llm_model, failure_reason, ai_edit_undone, shortened, writing_options";
 
     private readonly string _connectionString;
     private readonly ILogger<SqliteHistoryRepository> _logger;
@@ -126,8 +127,8 @@ public sealed class SqliteHistoryRepository : IHistoryRepository, IDisposable
         await using var conn = await OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            INSERT INTO dictations (created_at, updated_at, raw_transcript, cleaned_text, inserted_text, tone, level, process_name, window_title, url, duration_ms, audio_path, cost_estimate, status, llm_model, failure_reason, ai_edit_undone, shortened)
-            VALUES ($created, $updated, $raw, $cleaned, $inserted, $tone, $level, $process, $title, $url, $duration, $audio, $cost, $status, $model, $failure, $undone, $shortened);
+            INSERT INTO dictations (created_at, updated_at, raw_transcript, cleaned_text, inserted_text, tone, level, process_name, window_title, url, duration_ms, audio_path, cost_estimate, status, llm_model, failure_reason, ai_edit_undone, shortened, writing_options)
+            VALUES ($created, $updated, $raw, $cleaned, $inserted, $tone, $level, $process, $title, $url, $duration, $audio, $cost, $status, $model, $failure, $undone, $shortened, $writing);
             SELECT last_insert_rowid();
             """;
         Bind(cmd, record);
@@ -144,12 +145,23 @@ public sealed class SqliteHistoryRepository : IHistoryRepository, IDisposable
         cmd.CommandText = """
             UPDATE dictations SET updated_at=$updated, raw_transcript=$raw, cleaned_text=$cleaned, inserted_text=$inserted, tone=$tone, level=$level,
                 process_name=$process, window_title=$title, url=$url, duration_ms=$duration, audio_path=$audio, cost_estimate=$cost, status=$status,
-                llm_model=$model, failure_reason=$failure, ai_edit_undone=$undone, shortened=$shortened
+                llm_model=$model, failure_reason=$failure, ai_edit_undone=$undone, shortened=$shortened, writing_options=$writing
             WHERE id=$id;
             """;
         Bind(cmd, record);
         cmd.Parameters.AddWithValue("$id", record.Id);
         await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    public async Task UpdateCostAsync(long id, decimal cost)
+    {
+        await InitialiseAsync().ConfigureAwait(false);
+        await using var conn = await OpenAsync(CancellationToken.None).ConfigureAwait(false);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "UPDATE dictations SET cost_estimate=$cost WHERE id=$id";
+        cmd.Parameters.AddWithValue("$cost", (double)cost);
+        cmd.Parameters.AddWithValue("$id", id);
+        await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
     }
 
     public async Task<DictationRecord?> GetAsync(long id, CancellationToken ct = default)
@@ -347,6 +359,7 @@ public sealed class SqliteHistoryRepository : IHistoryRepository, IDisposable
         cmd.Parameters.AddWithValue("$model", (object?)r.LlmModel ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$failure", (object?)r.FailureReason ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$undone", r.AiEditUndone ? 1 : 0);
+        cmd.Parameters.AddWithValue("$writing", (object?)r.WritingOptions ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$shortened", r.Shortened ? 1 : 0);
     }
 
@@ -371,6 +384,7 @@ public sealed class SqliteHistoryRepository : IHistoryRepository, IDisposable
         FailureReason = reader.IsDBNull(16) ? null : reader.GetString(16),
         AiEditUndone = reader.GetInt32(17) != 0,
         Shortened = reader.GetInt32(18) != 0,
+        WritingOptions = reader.IsDBNull(19) ? null : reader.GetString(19),
     };
 
     private static string Iso(DateTimeOffset t) => t.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);

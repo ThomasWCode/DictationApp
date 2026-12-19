@@ -73,6 +73,9 @@ public sealed class DictationRecord
     /// <summary>Finished shortened (Tab while holding the chord; the phone's →| button): a retry shortens it too.</summary>
     public bool Shortened { get; set; }
 
+    /// <summary>Resolved app writing options for retry. Older records have none.</summary>
+    public string? WritingOptions { get; set; }
+
     public bool HasAudio => !string.IsNullOrEmpty(AudioPath);
 
     public bool CanUndoAiEdit => !AiEditUndone && CleanedText.Length > 0 && !string.Equals(CleanedText, RawTranscript, StringComparison.Ordinal);

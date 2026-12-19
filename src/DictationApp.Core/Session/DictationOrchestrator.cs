@@ -86,7 +86,8 @@ public sealed class DictationOrchestrator : BackgroundService
     private readonly AppPaths _paths;
     private readonly TimeProvider _time;
     private readonly ILogger<DictationOrchestrator> _logger;
-    private readonly DictationStateMachine _machine;
+    private volatile DictationStateMachine _machine;
+    private Task _finishing = Task.CompletedTask;
     private readonly Channel<ControlEvent> _events = Channel.CreateUnbounded<ControlEvent>(new UnboundedChannelOptions { SingleReader = true });
     private readonly SemaphoreSlim _replayGate = new(1, 1);
     private readonly HashSet<string> _reportedCleanupProblems = [];
@@ -154,9 +155,14 @@ public sealed class DictationOrchestrator : BackgroundService
         _paths = paths;
         _logger = logger;
         _time = time ?? TimeProvider.System;
-        _machine = machine ?? new DictationStateMachine();
-        _machine.ChordDownIgnored += () => _hub.Flash();
-        _machine.Transitioned += t => _logger.LogDebug("State {From} --{Trigger}--> {To}", t.From, t.Trigger, t.To);
+        _machine = Watch(machine ?? new DictationStateMachine());
+    }
+
+    private DictationStateMachine Watch(DictationStateMachine machine)
+    {
+        machine.ChordDownIgnored += () => _hub.Flash();
+        machine.Transitioned += t => _logger.LogDebug("State {From} --{Trigger}--> {To}", t.From, t.Trigger, t.To);
+        return machine;
     }
 
     public DictationState State => _machine.State;
@@ -215,7 +221,7 @@ public sealed class DictationOrchestrator : BackgroundService
             {
                 busy = "A retry is already running.";
             }
-            else if (!_machine.IsIdle || _session is not null)
+            else if (!_finishing.IsCompleted || !_machine.IsIdle || _session is not null)
             {
                 busy = "Finish the current dictation first.";
             }
@@ -267,7 +273,8 @@ public sealed class DictationOrchestrator : BackgroundService
                 return RetryResult.GiveUp;
             }
 
-            var request = new PostProcessRequest(ShortenedLevel(record.Level, record.Shortened), record.Tone, KeytermsSelector.Select(settings.Dictionary), record.ProcessName ?? string.Empty, record.Url, null, PauseMarkedTranscript: transcript.PauseMarkedText, Concise: record.Shortened);
+            var request = WritingOptions.For(record).Request(record, settings, KeytermsSelector.Select(settings.Dictionary),
+                transcript.PauseMarkedText, record.Shortened);
             var result = await _postProcessor.ProcessAsync(transcript.Text, request, token).ConfigureAwait(false);
             ReportCleanupProblem(result);
 
@@ -490,7 +497,7 @@ public sealed class DictationOrchestrator : BackgroundService
             {
                 try
                 {
-                    await t.WaitAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(false);
+                    await Task.WhenAll(t, _finishing).WaitAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(false);
                 }
                 catch (Exception)
                 {
@@ -499,6 +506,10 @@ public sealed class DictationOrchestrator : BackgroundService
             }
         }
     }
+
+    private bool CanOverlap() => _finishing.IsCompleted && _sessionTask is { IsCompleted: false } &&
+        _session is { SimulatedWavPath: null, RecordingEnded.IsCompleted: true } &&
+        _machine.State is DictationState.Finalising or DictationState.PostProcessing or DictationState.Inserting;
 
     private void Dispatch(ControlEvent ev, CancellationToken ct)
     {
@@ -512,12 +523,29 @@ public sealed class DictationOrchestrator : BackgroundService
                         _logger.LogInformation("Hotkey press ignored: a retry is streaming");
                         _hub.Flash(); // a Retry is streaming (see _startLock)
                     }
-                    else if (_machine.IsIdle || _session is { ReleasedAsTap: true })
+                    else if (_machine.IsIdle || _session is { ReleasedAsTap: true } || CanOverlap())
                     {
                         // A press that arrives while the previous session is being torn down (socket abort, WAV discard),
                         // or while a tap is still being cancelled, chains behind it instead of flashing "busy".
                         var previous = _sessionTask;
-                        var session = new DictationSession(_time.GetUtcNow());
+                        // Only the microphone owner may publish. A second recording can start as soon as
+                        // capture stops, but its text waits for the first delivery and clipboard restore.
+                        if (CanOverlap())
+                        {
+                            _finishing = previous!;
+                            previous = null;
+                        }
+                        else if (_session is { BillingOnly: true })
+                        {
+                            previous = null;
+                        }
+
+                        if (_sessionTask is not null)
+                        {
+                            _machine = Watch(new DictationStateMachine());
+                        }
+
+                        var session = new DictationSession(_time.GetUtcNow(), _machine, _finishing);
                         _session = session;
                         _sessionTask = Task.Run(async () =>
                         {
@@ -550,7 +578,7 @@ public sealed class DictationOrchestrator : BackgroundService
                 {
                     if (!_retrying && _machine.IsIdle && (_sessionTask is null || _sessionTask.IsCompleted) && ev.WavPath is not null)
                     {
-                        var simulated = new DictationSession(_time.GetUtcNow()) { SimulatedWavPath = ev.WavPath };
+                        var simulated = new DictationSession(_time.GetUtcNow(), _machine, _finishing) { SimulatedWavPath = ev.WavPath };
                         _session = simulated;
                         _sessionTask = Task.Run(() => RunSessionAsync(simulated, ct), CancellationToken.None);
                     }
@@ -649,7 +677,7 @@ public sealed class DictationOrchestrator : BackgroundService
 
     private async Task RunSessionAsync(DictationSession session, CancellationToken ct)
     {
-        if (ct.IsCancellationRequested || _machine.Fire(DictationTrigger.ChordDown) != DictationState.Arming)
+        if (ct.IsCancellationRequested || session.Machine.Fire(DictationTrigger.ChordDown) != DictationState.Arming)
         {
             // The app is closing, or a chained press found the previous session still running after the wait.
             if (ReferenceEquals(_session, session))
@@ -758,10 +786,11 @@ public sealed class DictationOrchestrator : BackgroundService
 
             record.ProcessName = session.Context.ProcessName;
             record.WindowTitle = session.Context.WindowTitle;
-            record.Url = session.Context.Url;
-            _logger.LogInformation("Dictation started in {Process} ({Title}) rule={Rule} editable={Editable}/{Reason} elevated={Elevated}", session.Context.ProcessName, session.Context.WindowTitle, session.Rule.MatchedBy, session.Context.IsEditable, session.Context.EditableReason, session.Context.IsElevated);
+            record.Url = session.Context.UrlHost;
+            record.WritingOptions = WritingOptions.From(rule).Save();
+            _logger.LogInformation("Dictation started in {Process} rule={Rule} editable={Editable}/{Reason} elevated={Elevated}", session.Context.ProcessName, session.Rule.MatchedBy.Split(':')[0], session.Context.IsEditable, session.Context.EditableReason, session.Context.IsElevated);
             // The stream may have connected during the lookup: the bar shows what the state is now.
-            PublishSession(session, _machine.State, _machine.State == DictationState.Arming ? "Listening" : null);
+            PublishSession(session, session.Machine.State, session.Machine.State == DictationState.Arming ? "Listening" : null);
             var silentMicTask = WatchForSilentMicrophoneAsync(session, ct);
 
             // 4. Recording, until the user finishes or discards it, the cap, a microphone fault or the app closing.
@@ -788,22 +817,22 @@ public sealed class DictationOrchestrator : BackgroundService
 
             if (end == capTask)
             {
-                _machine.Fire(DictationTrigger.CapReached);
+                session.Machine.Fire(DictationTrigger.CapReached);
                 _notifier.Toast("Dictation limit", $"Stopped after {settings.MaxDictationMinutes} minutes.", ToastKind.Info);
             }
             else if (session.ReleasedAsTap)
             {
                 // A lone tap cancels, before or after the streaming session began.
-                _machine.Fire(DictationTrigger.Tap);
+                session.Machine.Fire(DictationTrigger.Tap);
                 _logger.LogInformation("Short tap: cancelled the dictation");
                 await DiscardAsync(session, capture, sink, session.Transcriber, null).ConfigureAwait(false);
                 return;
             }
 
             // Released (or capped before the stream ever connected): the dictation finishes.
-            if (_machine.State is DictationState.Arming or DictationState.Recording)
+            if (session.Machine.State is DictationState.Arming or DictationState.Recording)
             {
-                _machine.Fire(DictationTrigger.ChordUp);
+                session.Machine.Fire(DictationTrigger.ChordUp);
             }
 
             // 5. Finalising. The release ends the recording: stop the microphone now (its last partial frame is
@@ -811,6 +840,13 @@ public sealed class DictationOrchestrator : BackgroundService
             // for a short while if it is down.
             PublishSession(session, DictationState.Finalising, "Finishing");
             capture.Stop();
+            if (session.Rule.Tone != session.Tone)
+            {
+                session.Rule = AppRulesResolver.Resolve(session.Context, settings.AppRules, settings.DefaultTone,
+                    settings.DefaultCleanupLevel, settings.PasteMode, session.Tone);
+                record.WritingOptions = WritingOptions.From(session.Rule).Save();
+            }
+
             session.Frames.Writer.TryComplete();
             session.EndRecording(_time.GetUtcNow(), _releaseGrace);
             StreamEnd streamEnd;
@@ -835,6 +871,7 @@ public sealed class DictationOrchestrator : BackgroundService
             // only the Termination summary (the billed length) is still to come. Without a closing turn in time, the
             // whole handshake is waited for as before, so a tail still on its way is not lost.
             var turnsClosed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            session.Mark("drained");
             var handshake = transcriber.ShutdownAsync(HandshakeCap, ct, () => turnsClosed.TrySetResult());
             // Not with a backlog: its summary must be read before the transcript can be trusted (see below).
             var early = streamEnd.BacklogMs <= BacklogToleranceMs && await Task.WhenAny(turnsClosed.Task, handshake).ConfigureAwait(false) == turnsClosed.Task;
@@ -886,7 +923,8 @@ public sealed class DictationOrchestrator : BackgroundService
 
             if (termination is null && !early)
             {
-                _logger.LogWarning("No Termination summary from the streaming session; the transcript may be missing its last words");
+                await SaveForRetryAsync(session, record, capture, sink, new IOException("The last words could not be confirmed")).ConfigureAwait(false);
+                return;
             }
             record.DurationMs = (int)(session.AudioDuration.TotalMilliseconds);
 
@@ -907,7 +945,8 @@ public sealed class DictationOrchestrator : BackgroundService
 
             if (string.IsNullOrWhiteSpace(rawText))
             {
-                _machine.Fire(DictationTrigger.NothingHeard);
+                _logger.LogInformation("Empty recording: {Frames} frames, signal above silence={Signal}", session.FrameCount, session.MaxPeak >= 1e-4f);
+                session.Machine.Fire(DictationTrigger.NothingHeard);
                 sink.Discard();
                 record.AudioPath = null;
                 _logger.LogInformation("Nothing heard (ms since the press: {Timings})", session.Timings());
@@ -915,15 +954,17 @@ public sealed class DictationOrchestrator : BackgroundService
                 return;
             }
 
-            _machine.Fire(DictationTrigger.HandshakeComplete);
+            session.Machine.Fire(DictationTrigger.HandshakeComplete);
 
             // 5. Post-processing.
             PublishSession(session, DictationState.PostProcessing, "Cleaning up");
             record.Tone = session.Tone;
             record.Level = session.Level;
-            record.Shortened = session.Shorten;
+            record.Shortened = session.Shorten || session.Rule.Concise;
             var keyterms = KeytermsSelector.Select(settings.Dictionary);
-            var request = new PostProcessRequest(ShortenedLevel(session.Level, session.Shorten), session.Tone, keyterms, session.Context.ProcessName, session.Context.Url, session.Rule.Hint, PauseMarkedTranscript: session.Assembler.PauseMarkedText, Concise: session.Shorten);
+            var request = WritingOptions.From(session.Rule).Request(record, settings, keyterms,
+                session.Assembler.PauseMarkedText, record.Shortened, confirmed: !session.Assembler.HasOpenTurn && session.Connections == 1);
+            session.Mark("cleanupStart");
             var result = await _postProcessor.ProcessAsync(rawText, request, ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
             session.Mark("cleanup");
@@ -931,14 +972,17 @@ public sealed class DictationOrchestrator : BackgroundService
             record.CleanedText = result.Applied ? result.Text : string.Empty;
             record.LlmModel = result.Model;
             record.FailureReason = result.Applied ? null : result.FailureReason;
-            var badge = result.Applied || (!PostProcessorRouter.NeedsLlm(session.Level, session.Tone) && !session.Shorten) ? null : "cleanup skipped";
-            _machine.Fire(DictationTrigger.PostProcessed);
+            var badge = result.Applied || result.Local || result.FailureReason is null ? null : "cleanup skipped";
+            session.Machine.Fire(DictationTrigger.PostProcessed);
 
             // 6. Inserting. Re-verify the foreground window; keep the tone chosen at the start.
             PublishSession(session, DictationState.Inserting, "Inserting");
+            await session.Previous.WaitAsync(ct).ConfigureAwait(false);
             var target = await CaptureWithinAsync().ConfigureAwait(false);
             var pasteMode = session.Rule.PasteMode;
-            if (target.WindowHandle == 0 || target.WindowHandle == session.Context.WindowHandle)
+            var moved = target.WindowHandle != 0 && (target.WindowHandle != session.Context.WindowHandle ||
+                (target.UrlHost is not null && target.UrlHost != session.Context.UrlHost));
+            if (!moved)
             {
                 target = session.Context with { IsEditable = target.WindowHandle == 0 ? session.Context.IsEditable : target.IsEditable, EditableReason = target.WindowHandle == 0 ? session.Context.EditableReason : target.EditableReason };
             }
@@ -947,7 +991,13 @@ public sealed class DictationOrchestrator : BackgroundService
                 // Tone and cleanup stay as chosen at the start, but the paste keystroke belongs to the window the text
                 // lands in (e.g. Ctrl+Shift+V for an app whose rule asks for plain-text paste).
                 _logger.LogInformation("Foreground changed during dictation: {From} -> {To}", session.Context.ProcessName, target.ProcessName);
-                pasteMode = PasteModeFor(target, settings);
+                var destination = AppRulesResolver.Resolve(target, settings.AppRules, settings.DefaultTone, settings.DefaultCleanupLevel, settings.PasteMode);
+                pasteMode = destination.PasteMode;
+                if (!Publishes(session) || destination.Tone != session.Rule.Tone || destination.Level != session.Rule.Level ||
+                    destination.Concise != session.Rule.Concise || WritingOptions.From(destination) != WritingOptions.From(session.Rule))
+                {
+                    target = target with { IsEditable = false, EditableReason = "style changed" };
+                }
             }
 
             var text = FormatForInsertion(result.Text, target);
@@ -955,6 +1005,7 @@ public sealed class DictationOrchestrator : BackgroundService
 
             // Insertion is the commit point: once it starts it runs to the end (paste, then clipboard restore), even if
             // the app is closing meanwhile, so it takes no cancellation token.
+            session.Mark("deliver");
             var insertion = await DeliverAsync(text, target, pasteMode).ConfigureAwait(false);
             session.Mark("insert");
             if (insertion.Outcome != InsertionOutcome.Inserted)
@@ -971,37 +1022,31 @@ public sealed class DictationOrchestrator : BackgroundService
                         badge = badge is null ? "also copied" : badge + " · also copied";
                     }
 
-                    _machine.Fire(DictationTrigger.Inserted);
+                    session.Machine.Fire(DictationTrigger.Inserted);
                     break;
                 case InsertionOutcome.CopiedOnly:
                     record.Status = RecordStatus.CopiedOnly;
-                    _machine.Fire(DictationTrigger.CopiedOnly);
+                    session.Machine.Fire(DictationTrigger.CopiedOnly);
                     break;
                 default:
                     record.Status = RecordStatus.Failed;
                     record.FailureReason = AppendReason(record.FailureReason, insertion.Reason);
-                    _machine.Fire(DictationTrigger.Failed);
+                    session.Machine.Fire(DictationTrigger.Failed);
                     break;
             }
 
-            // The summary has long arrived by now (it was on its way during the cleanup); it only sets the cost.
-            if (early)
+            // On a local reply the summary may still be in flight. Commit before waiting for billing.
+            if (early && handshake.IsCompletedSuccessfully)
             {
-                try
-                {
-                    termination = await handshake.WaitAsync(TimeSpan.FromSeconds(1), _time, CancellationToken.None).ConfigureAwait(false);
-                }
-                catch (Exception ex) when (ex is TimeoutException or System.Net.WebSockets.WebSocketException or IOException or System.Net.Http.HttpRequestException)
-                {
-                    _logger.LogDebug(ex, "No Termination summary after the closing turn");
-                }
+                termination = handshake.Result;
             }
 
             var audioSeconds = termination?.AudioDurationSeconds ?? session.AudioDuration.TotalSeconds;
-            record.CostEstimate = SttCostOf(session, settings.SpeechModel, termination)
-                + CostEstimator.LlmCost(result.Model, result.PromptTokens, result.CompletionTokens, result.CacheReadTokens, result.CacheWriteTokens);
+            var cleanupCost = CostEstimator.LlmCost(result.Model, result.PromptTokens, result.CompletionTokens, result.CacheReadTokens, result.CacheWriteTokens);
+            record.CostEstimate = SttCostOf(session, settings.SpeechModel, termination) + cleanupCost;
             record.UpdatedAt = _time.GetUtcNow();
-            if (await SaveRecordAsync(record).ConfigureAwait(false))
+            var saved = await SaveRecordAsync(record).ConfigureAwait(false);
+            if (saved)
             {
                 if (record.AudioPath is not null)
                 {
@@ -1014,7 +1059,26 @@ public sealed class DictationOrchestrator : BackgroundService
             }
 
             _ = BumpDictionaryUsageAsync(keyterms, rawText);
+            var reconcile = early && termination is null;
+            session.BillingOnly = reconcile;
+            session.Mark("ready");
             PublishIdle(session, badge);
+            if (reconcile)
+            {
+                try
+                {
+                    var summary = await handshake.WaitAsync(TimeSpan.FromSeconds(1), _time, CancellationToken.None).ConfigureAwait(false);
+                    if (saved && summary is not null && record.Status != RecordStatus.Failed)
+                    {
+                        await _history.UpdateCostAsync(record.Id, SttCostOf(session, settings.SpeechModel, summary) + cleanupCost).ConfigureAwait(false);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogDebug(ex, "Kept estimated cost after insertion");
+                }
+            }
+
             _logger.LogInformation("Dictation {Status}: {Words} words, {Duration:0.0}s audio, {Connections} connection(s), llm={Model} (ms since the press: {Timings})", record.Status, CountWords(text), audioSeconds, session.Connections, result.Model ?? "none", session.Timings());
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -1023,10 +1087,10 @@ public sealed class DictationOrchestrator : BackgroundService
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogError(ex, "Dictation session crashed in state {State}", _machine.State);
-            if (!_machine.IsIdle)
+            _logger.LogError(ex, "Dictation session crashed in state {State}", session.Machine.State);
+            if (!session.Machine.IsIdle)
             {
-                _machine.Fire(DictationTrigger.Failed);
+                session.Machine.Fire(DictationTrigger.Failed);
             }
 
             await FailAsync(session, record, capture, sink, session.Transcriber, ex, CancellationToken.None).ConfigureAwait(false);
@@ -1054,20 +1118,21 @@ public sealed class DictationOrchestrator : BackgroundService
                 _logger.LogDebug(ex, "Cleanup error");
             }
 
-            if (!_machine.IsIdle)
+            if (!session.Machine.IsIdle)
             {
-                _machine.Fire(DictationTrigger.Failed);
+                session.Machine.Fire(DictationTrigger.Failed);
             }
 
-            var publishes = Publishes(session);
-            if (ReferenceEquals(_session, session))
+            lock (_startLock)
             {
-                _session = null;
-            }
-
-            if (publishes && _hub.Current.State != DictationState.Idle)
-            {
-                PublishIdle(null);
+                if (ReferenceEquals(_session, session))
+                {
+                    _session = null;
+                    if (_hub.Current.State != DictationState.Idle)
+                    {
+                        PublishIdle(null);
+                    }
+                }
             }
         }
     }
@@ -1182,9 +1247,9 @@ public sealed class DictationOrchestrator : BackgroundService
             {
                 session.Mark("begin");
                 _logger.LogInformation("Connect latency {Latency} ms", t.ConnectLatency?.TotalMilliseconds ?? -1);
-                if (_machine.State == DictationState.Arming)
+                if (session.Machine.State == DictationState.Arming)
                 {
-                    _machine.Fire(DictationTrigger.BeginReceived);
+                    session.Machine.Fire(DictationTrigger.BeginReceived);
                     PublishSession(session, DictationState.Recording, null);
                 }
             }
@@ -1331,7 +1396,7 @@ public sealed class DictationOrchestrator : BackgroundService
         record.RawTranscript = session.Assembler.FinalText;
         record.Tone = session.Tone;
         record.Level = session.Level;
-        record.Shortened = session.Shorten;
+        record.Shortened = session.Shorten || session.Rule.Concise;
         record.DurationMs = (int)session.AudioDuration.TotalMilliseconds;
         if (session.Connections > 0)
         {
@@ -1339,9 +1404,9 @@ public sealed class DictationOrchestrator : BackgroundService
         }
 
         record.UpdatedAt = _time.GetUtcNow();
-        if (!_machine.IsIdle)
+        if (!session.Machine.IsIdle)
         {
-            _machine.Fire(DictationTrigger.Failed);
+            session.Machine.Fire(DictationTrigger.Failed);
         }
 
         if (record.AudioPath is not null)
@@ -1390,9 +1455,9 @@ public sealed class DictationOrchestrator : BackgroundService
 
     private async Task DiscardAsync(DictationSession session, IAudioCapture? capture, IAudioSink? sink, IStreamingTranscriber? transcriber, string? badge)
     {
-        if (!_machine.IsIdle)
+        if (!session.Machine.IsIdle)
         {
-            _machine.Fire(DictationTrigger.Escape);
+            session.Machine.Fire(DictationTrigger.Escape);
         }
 
         capture?.Stop();
@@ -1423,7 +1488,7 @@ public sealed class DictationOrchestrator : BackgroundService
 
     private async Task SaveInterruptedAsync(DictationSession session, DictationRecord record, IAudioCapture? capture, IAudioSink? sink, IStreamingTranscriber? transcriber)
     {
-        _logger.LogWarning("DictationApp closed during a dictation (state {State}); keeping it for Retry", _machine.State);
+        _logger.LogWarning("DictationApp closed during a dictation (state {State}); keeping it for Retry", session.Machine.State);
         try
         {
             capture?.Stop();
@@ -1447,7 +1512,7 @@ public sealed class DictationOrchestrator : BackgroundService
             record.RawTranscript = session.Assembler.FinalText;
             record.Tone = session.Tone;
             record.Level = session.Level;
-            record.Shortened = session.Shorten;
+            record.Shortened = session.Shorten || session.Rule.Concise;
             record.DurationMs = (int)session.AudioDuration.TotalMilliseconds;
             record.UpdatedAt = _time.GetUtcNow();
             if ((record.AudioPath is not null || !string.IsNullOrWhiteSpace(record.RawTranscript)) && await SaveRecordAsync(record).ConfigureAwait(false) && record.AudioPath is not null)
@@ -1460,9 +1525,9 @@ public sealed class DictationOrchestrator : BackgroundService
             _logger.LogWarning(ex, "Could not keep the interrupted dictation");
         }
 
-        if (!_machine.IsIdle)
+        if (!session.Machine.IsIdle)
         {
-            _machine.Fire(DictationTrigger.Failed);
+            session.Machine.Fire(DictationTrigger.Failed);
         }
     }
 
@@ -1496,12 +1561,12 @@ public sealed class DictationOrchestrator : BackgroundService
 
         record.Tone = session.Tone;
         record.Level = session.Level;
-        record.Shortened = session.Shorten;
+        record.Shortened = session.Shorten || session.Rule.Concise;
         record.DurationMs = (int)session.AudioDuration.TotalMilliseconds;
         record.UpdatedAt = _time.GetUtcNow();
-        if (!_machine.IsIdle)
+        if (!session.Machine.IsIdle)
         {
-            _machine.Fire(DictationTrigger.Failed);
+            session.Machine.Fire(DictationTrigger.Failed);
         }
 
         var isNetwork = error is System.Net.WebSockets.WebSocketException or TimeoutException or System.Net.Http.HttpRequestException or System.Net.Sockets.SocketException || error.InnerException is System.Net.Sockets.SocketException;
@@ -1548,7 +1613,7 @@ public sealed class DictationOrchestrator : BackgroundService
     /// </summary>
     public async Task<InsertionResult> ReInsertAsync(string text, CancellationToken ct)
     {
-        if (!_machine.IsIdle)
+        if (!_finishing.IsCompleted || !_machine.IsIdle)
         {
             _notifier.Toast("Re-insert", "Finish the current dictation first.", ToastKind.Warning);
             return new InsertionResult(InsertionOutcome.Failed, "A dictation is running");
@@ -1580,12 +1645,12 @@ public sealed class DictationOrchestrator : BackgroundService
             // Copied text will be pasted by hand somewhere else, so it carries no joining space.
             insertion = pasted
                 ? await _inserter.InsertAsync(text, target, pasteMode, CancellationToken.None).ConfigureAwait(false)
-                : await CopyAsync(text.TrimStart(), target.IsElevated ? "Target is elevated, text copied" : "No text box has focus, text copied").ConfigureAwait(false);
-            if (insertion.Outcome == InsertionOutcome.Failed && pasted)
+                : await CopyAsync(text.TrimStart(), target.EditableReason == "style changed" ? "Destination changed. Check the wording before pasting." : target.IsElevated ? "Target is elevated, text copied" : "No text box has focus, text copied").ConfigureAwait(false);
+            if (insertion.Outcome == InsertionOutcome.Failed && pasted && !insertion.PreserveClipboard)
             {
                 copiedAfterFailure = (await CopyAsync(text.TrimStart(), null).ConfigureAwait(false)).Outcome == InsertionOutcome.CopiedOnly;
             }
-            else if (pasted && (insertion.Outcome == InsertionOutcome.CopiedOnly || insertion.LeftOnClipboard) && text.Length > 0 && char.IsWhiteSpace(text[0]))
+            else if (pasted && !insertion.PreserveClipboard && (insertion.Outcome == InsertionOutcome.CopiedOnly || insertion.LeftOnClipboard) && text.Length > 0 && char.IsWhiteSpace(text[0]))
             {
                 // The inserter left its text on the clipboard for the user to paste by hand (the paste could not be sent or
                 // confirmed): the same text without the joining space, which would start an empty box with a space.
@@ -1841,7 +1906,7 @@ public sealed class DictationOrchestrator : BackgroundService
     /// new dictation answering its press and then ending, so the new press's tap was dropped and it recorded on with
     /// nothing able to stop it.
     /// </summary>
-    private bool Publishes(DictationSession session) => Volatile.Read(ref _session) is not { } current || ReferenceEquals(current, session);
+    private bool Publishes(DictationSession session) => ReferenceEquals(Volatile.Read(ref _session), session);
 
     private void PublishSession(DictationSession session, DictationState state, string? badge)
     {
@@ -1851,15 +1916,31 @@ public sealed class DictationOrchestrator : BackgroundService
         }
     }
 
-    /// <summary>Shortening is a cleanup in its own right: at level None it still runs, with the pauses marked as at Medium.</summary>
-    private static CleanupLevel ShortenedLevel(CleanupLevel level, bool shorten) => shorten && level == CleanupLevel.None ? CleanupLevel.Medium : level;
+    /// <summary>Preview a fresh cleanup without replaying the recording or changing History.</summary>
+    public async Task<string?> RecleanAsync(DictationRecord record, bool concise, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(record.RawTranscript))
+        {
+            return null;
+        }
+
+        var settings = _settings.Current;
+        var request = WritingOptions.For(record).Request(record, settings, KeytermsSelector.Select(settings.Dictionary),
+            null, concise, force: true);
+        var result = await _postProcessor.ProcessAsync(record.RawTranscript, request, ct).ConfigureAwait(false);
+        ReportCleanupProblem(result);
+        return result.Applied ? result.Text : null;
+    }
 
     /// <summary>A session's closing Idle, unless a newer press has replaced it (see <see cref="Publishes"/>).</summary>
     private void PublishIdle(DictationSession session, string? badge)
     {
-        if (Publishes(session))
+        lock (_startLock)
         {
-            PublishIdle(badge);
+            if (Publishes(session))
+            {
+                PublishIdle(badge);
+            }
         }
     }
 
@@ -2017,8 +2098,14 @@ public sealed class DictationOrchestrator : BackgroundService
     private sealed record ControlEvent(ControlKind Kind, ArrowDirection? Arrow = null, Tone? Tone = null, CleanupLevel? Level = null, string? WavPath = null, ChordRelease Release = ChordRelease.Hold);
 
     /// <summary>Mutable per-dictation state shared between the control loop and the session task.</summary>
-    private sealed class DictationSession(DateTimeOffset startedAt)
+    private sealed class DictationSession(DateTimeOffset startedAt, DictationStateMachine machine, Task previous)
     {
+        public DictationStateMachine Machine { get; } = machine;
+
+        public Task Previous { get; } = previous;
+
+        public volatile bool BillingOnly;
+
         private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _escaped = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource<Exception> _faulted = new(TaskCreationOptions.RunContinuationsAsynchronously);

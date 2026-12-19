@@ -62,7 +62,8 @@ public enum InsertionOutcome
 /// Inserted, but the insertion could not be confirmed (or the previous clipboard could not be restored), so the text
 /// was also left on the clipboard: unsure whether it landed, the user can still paste it.
 /// </param>
-public sealed record InsertionResult(InsertionOutcome Outcome, string? Reason = null, bool LeftOnClipboard = false);
+/// <param name="PreserveClipboard">The inserter has handled the clipboard or another owner took it.</param>
+public sealed record InsertionResult(InsertionOutcome Outcome, string? Reason = null, bool LeftOnClipboard = false, bool PreserveClipboard = false);
 
 public interface ITextInserter
 {

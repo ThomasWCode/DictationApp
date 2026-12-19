@@ -3,6 +3,39 @@ namespace DictationApp.Core.Insertion;
 /// <summary>Whether a paste can be confirmed from the characters the target reports before its caret, before and after it.</summary>
 public static class PasteVerification
 {
+    private static readonly int[] ReadBackDelays = [20, 35, 65, 100, 130];
+
+    /// <summary>A confirmed read means the editor consumed the clipboard. Slow editors retain the original
+    /// 350 ms budget. An unreadable control gets that grace period before any fallback changes the clipboard.</summary>
+    public static async Task<bool> WaitForConfirmationAsync(string pasted, string? before, Func<bool> clipboardChanged,
+        Func<string?> readBack, CancellationToken ct, TimeProvider? clock = null)
+    {
+        clock ??= TimeProvider.System;
+        var start = clock.GetTimestamp();
+        foreach (var delay in ReadBackDelays)
+        {
+            var remaining = 350 - (int)clock.GetElapsedTime(start).TotalMilliseconds;
+            if (remaining <= 0)
+            {
+                break;
+            }
+
+            var wait = before is null ? remaining : Math.Min(remaining, delay);
+            await Task.Delay(TimeSpan.FromMilliseconds(wait), clock, ct).ConfigureAwait(false);
+            if (clipboardChanged() || before is null)
+            {
+                return false;
+            }
+
+            if (LooksPasted(pasted, before, readBack()))
+            {
+                return !clipboardChanged();
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>
     /// True when the text before the caret changed from <paramref name="before"/> (read just before the paste) to
     /// <paramref name="after"/> (read once the paste settled) and now ends with <paramref name="pasted"/>'s last visible

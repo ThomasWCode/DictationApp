@@ -26,6 +26,8 @@ public sealed partial class HistoryViewModel : ObservableObject
     [ObservableProperty] private bool _isPlaying;
     [ObservableProperty] private bool _isBusy;
     [ObservableProperty] private string _status = string.Empty;
+    [ObservableProperty] private bool _concise;
+    [ObservableProperty] private string _preview = string.Empty;
 
     public HistoryViewModel(
         IHistoryRepository history,
@@ -54,9 +56,61 @@ public sealed partial class HistoryViewModel : ObservableObject
 
     partial void OnSelectedChanged(DictationRecord? value)
     {
+        if (RecleanCommand.IsRunning || Preview.Length > 0)
+        {
+            RecleanCommand.Cancel();
+            Status = string.Empty;
+        }
+
+        Preview = string.Empty;
+        RecleanCommand.NotifyCanExecuteChanged();
         OnPropertyChanged(nameof(CanRetry));
         OnPropertyChanged(nameof(CanUndo));
         OnPropertyChanged(nameof(CanPlay));
+    }
+
+    private bool CanReclean => !string.IsNullOrWhiteSpace(Selected?.RawTranscript);
+
+    [RelayCommand(CanExecute = nameof(CanReclean))]
+    private async Task RecleanAsync(CancellationToken ct)
+    {
+        if (Selected is not { } record)
+        {
+            return;
+        }
+
+        Preview = string.Empty;
+        Status = "Cleaning the saved transcript…";
+        try
+        {
+            var result = await _orchestrator.RecleanAsync(record, Concise, ct);
+            if (!ct.IsCancellationRequested && Selected == record)
+            {
+                Preview = result ?? "";
+                Status = Preview.Length > 0 ? "Preview ready. History is unchanged." : "Cleanup unavailable. Check the cleanup key and model.";
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Cleaning the transcript again failed");
+            if (!ct.IsCancellationRequested)
+            {
+                Status = "Could not clean the transcript.";
+            }
+        }
+    }
+
+    [RelayCommand]
+    private async Task CopyPreviewAsync()
+    {
+        if (Preview.Length > 0)
+        {
+            await _clipboard.SetTextAsync(Preview);
+            Status = "Preview copied to clipboard.";
+        }
     }
 
     [RelayCommand]
@@ -234,6 +288,7 @@ public sealed partial class HistoryViewModel : ObservableObject
 
     public void Cleanup()
     {
+        RecleanCommand.Cancel();
         _player.Stop();
         IsPlaying = false;
     }

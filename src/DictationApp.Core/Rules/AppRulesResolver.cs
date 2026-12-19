@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using DictationApp.Core.Abstractions;
 using DictationApp.Core.Cleanup;
+using DictationApp.Core.Settings;
 
 namespace DictationApp.Core.Rules;
 
@@ -12,7 +13,8 @@ public static class AppRulesResolver
         IReadOnlyList<AppRule> rules,
         Tone defaultTone,
         CleanupLevel defaultLevel,
-        PasteMode defaultPaste)
+        PasteMode defaultPaste,
+        Tone? toneOverride = null)
     {
         AppRule? urlRule = null;
         AppRule? processRule = null;
@@ -37,12 +39,19 @@ public static class AppRulesResolver
         }
 
         // Layer: defaults <- process rule <- url rule. Unset fields fall through.
-        var tone = urlRule?.Tone ?? processRule?.Tone ?? defaultTone;
+        var tone = toneOverride ?? urlRule?.Tone ?? processRule?.Tone ?? defaultTone;
         var level = urlRule?.Level ?? processRule?.Level ?? defaultLevel;
         var paste = urlRule?.PasteMode ?? processRule?.PasteMode ?? defaultPaste;
         var hint = urlRule?.Hint ?? processRule?.Hint;
         var matchedBy = urlRule is not null ? $"url:{urlRule.UrlHost}" : processRule is not null ? $"process:{processRule.ProcessGlob}" : "default";
-        return new ResolvedRule(tone, level, paste, hint, matchedBy, urlRule ?? processRule);
+        var whatsApp = GlobMatches(context.ProcessName, "WhatsApp") || host is not null && HostMatches(host, "whatsapp.com");
+        return new ResolvedRule(tone, level, paste, hint, matchedBy, urlRule ?? processRule,
+            Acronyms: urlRule?.Acronyms ?? processRule?.Acronyms ?? (tone == Tone.Casual && whatsApp),
+            ClipWords: urlRule?.ClipWords ?? processRule?.ClipWords ?? false,
+            OmitPeriod: urlRule?.OmitPeriod ?? processRule?.OmitPeriod ?? false,
+            Concise: urlRule?.Concise ?? processRule?.Concise ?? false,
+            Fast: urlRule?.Fast ?? processRule?.Fast ?? true,
+            Replacements: CorrectionPairs.Merge(processRule?.Replacements, urlRule?.Replacements));
     }
 
     /// <summary><c>mail.google.com</c> matches rule host <c>mail.google.com</c> or <c>google.com</c> (suffix on a label boundary).</summary>

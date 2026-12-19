@@ -12,7 +12,7 @@
     <TextBlock DockPanel.Dock="Top" Text="{Binding Status}" Style="{StaticResource Hint}" />
     <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
       <Button Content="Find corrections" Command="{Binding FindCorrectionsCommand}" IsEnabled="{Binding HasRecord}" />
-      <Button Content="Add selected to dictionary" Command="{Binding AddSelectedCommand}" Style="{StaticResource PrimaryButton}" IsEnabled="{Binding HasRecord}" />
+      <Button Content="Save selected" Command="{Binding AddSelectedCommand}" Style="{StaticResource PrimaryButton}" IsEnabled="{Binding HasRecord}" />
       <Button Content="Close" IsCancel="True" Margin="0" />
     </StackPanel>
     <Grid>
@@ -24,17 +24,19 @@
       </Grid.RowDefinitions>
       <TextBlock Grid.Row="0" Text="Edit the text so it reads exactly as you meant it" Style="{StaticResource Heading}" />
       <TextBox Grid.Row="1" Text="{Binding EditedText, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" IsEnabled="{Binding HasRecord}" />
-      <TextBlock Grid.Row="2" Text="Candidate dictionary terms" Style="{StaticResource Heading}" Margin="0,12,0,8" />
+      <TextBlock Grid.Row="2" Text="Add a spelling or replace this phrase in all apps. Edit saved pairs in Settings › Dictionary." Style="{StaticResource Hint}" Margin="0,12,0,8" />
       <ListBox Grid.Row="3" ItemsSource="{Binding Candidates}" BorderBrush="{StaticResource BorderBrush}">
         <ListBox.ItemTemplate>
           <DataTemplate>
-            <CheckBox IsChecked="{Binding Selected}" Margin="0,2">
+            <StackPanel Orientation="Horizontal">
+              <CheckBox Content="Add term" IsChecked="{Binding Selected}" Margin="0,2,10,2"/>
+              <CheckBox Content="Replace" IsChecked="{Binding Replace}" IsEnabled="{Binding CanReplace}" Margin="0,2,10,2"/>
               <TextBlock>
                 <Run Text="{Binding From, Mode=OneWay}" Foreground="{StaticResource MutedTextBrush}" TextDecorations="Strikethrough" />
                 <Run Text=" → " />
                 <Run Text="{Binding To, Mode=OneWay}" FontWeight="SemiBold" />
               </TextBlock>
-            </CheckBox>
+            </StackPanel>
           </DataTemplate>
         </ListBox.ItemTemplate>
       </ListBox>
