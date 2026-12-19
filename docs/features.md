@@ -54,7 +54,7 @@ The app still uses remote cleanup for shortening, custom writing hints and **Cle
 Formal tone, High cleanup, numbers, lists and self-corrections also rule out the fast reply shortcut.
 With **None** and **Neutral**, ordinary dictation uses local formatting.
 
-Remote cleanup uses Anthropic’s Messages API by default. The prompt tells the model to edit the transcript
+Remote cleanup uses OpenAI Responses or Anthropic Messages. The prompt tells the model to edit the transcript
 without answering it. If cleanup fails, the app still applies local commands and writing rules.
 
 | Cleanup level | What it does |
@@ -90,9 +90,14 @@ The app can start cleanup when a confirmed closing turn covers the recording.
 If the last words are uncertain, it waits for the transcription summary.
 When neither confirms the ending, History keeps the recording for Retry.
 
-Remote cleanup allows 4 seconds per model and 8 seconds overall. The default model is `claude-haiku-5-5`.
-In Settings › API, add fallback models in order. **Test keys** tries each one.
-A rejected API key stops the chain. A timeout, unavailable model or invalid answer can trigger the next model.
+Each remote model gets up to four seconds within an eight-second total.
+The default order is GPT-6 Luna Fast (`gpt-6-luna`), then Claude Haiku 5.5 (`claude-haiku-5-5`).
+Either cleanup key works on its own. A missing key or HTTP 401 skips that provider for this request.
+A timeout, unavailable model or rejected edit allows the next model to try.
+
+Only `gpt-6-luna` uses OpenAI. All other model IDs use the Anthropic endpoint you configure.
+Choose the primary model and list fallback IDs in order under Settings › API.
+**Test keys** checks the selected models with available keys and reports missing credentials.
 
 Checks reject incomplete replies, unexpected introductions and large changes in length or wording.
 They also look for changed quantities, units, date words, negations and missing list items.
@@ -185,8 +190,8 @@ and counted.
 ## Settings
 
 Tabs: **General** (Flow bar mode, autostart, update check, GitHub token for a private fork, dictation cap,
-language codes), **API** (DPAPI-encrypted AssemblyAI and Anthropic keys, "Test keys" reports AssemblyAI and every model of
-the cleanup chain separately, speech model, cleanup endpoint, model and fallbacks), **Hotkey** (chord recorder,
+language codes), **API** (DPAPI-encrypted AssemblyAI, OpenAI and Anthropic keys, **Test keys**,
+speech model, Anthropic endpoint, cleanup model and fallbacks), **Hotkey** (chord recorder,
 which only watches the chord while it has focus; accept injected keys), **Audio** (device picker with live meter,
 keep the microphone ready, keep it listening; a chosen microphone that is not connected falls back to the default one), **Style**
 (default tone and level, remember changes), **Dictionary**, **App rules**, **History & privacy**. Save writes only
@@ -194,7 +199,7 @@ what was changed in the window, so terms, remembered styles and use counts chang
 
 ## First run, autostart, updates
 
-- A three-step wizard (AssemblyAI and Anthropic keys with test, microphone meter, hotkey test with a Ctrl+Alt
+- A three-step wizard (AssemblyAI key and test, optional OpenAI and Anthropic keys, microphone meter, hotkey test with a Ctrl+Alt
   alternative) runs on first start or when no AssemblyAI key is configured. The hotkey test only watches the chord:
   nothing is recorded, uploaded, pasted or stored.
 - Autostart is on by default. An installed build re-registers a per-user Task Scheduler logon task, "DictationApp
@@ -215,14 +220,26 @@ what was changed in the window, so terms, remembered styles and use counts chang
 
 ## Privacy and cost
 
-AssemblyAI receives the audio and selected dictionary terms. Remote cleanup sends the transcript, selected terms,
-app name, browser host and any app hint to the configured cleanup service. Local replies skip that cleanup request.
+AssemblyAI receives the audio and selected dictionary terms. Replies selected for local cleanup skip the transcript upload.
+While you speak, the app may warm a provider connection without sending the transcript.
+Remote cleanup sends the transcript, selected terms, app name, website host if available and any writing hint.
+If the first edit fails validation or the request times out, another provider may receive the same text.
+The app sends `store: false` with OpenAI requests. Each provider has its own data handling policies.
 New History records store the browser host without the URL path or query. Windows protects stored keys with DPAPI.
 
-History estimates speech costs using session duration. The app assumes $0.45 per hour for Pro and both agent modes,
-and $0.15 per hour for Universal Streaming. It adds estimated cleanup token costs.
-A late transcription summary can revise the estimate after delivery. Check provider dashboards for actual charges.
-**Clean again** may incur a separate charge without changing the saved estimate.
+History estimates transcription from session duration. It uses $0.45 per hour for Pro and both agent modes,
+and $0.15 per hour for Universal Streaming. A late billing summary can change the estimate after delivery.
+
+The app uses these USD rates per million tokens for accepted cleanup edits.
+
+| Model | Uncached input | Output |
+|---|---|---|
+| GPT-6 Luna Fast | $0.20 | $1.00 |
+| Claude Haiku 5.5 | $0.10 | $0.50 |
+
+History counts cache reads at 10% of the input rate and cache writes at 125%.
+Unrecognised models contribute zero to the estimate. Rejected attempts, key tests and previews can incur separate charges.
+Check provider dashboards for actual charges.
 
 ## Diagnostics
 

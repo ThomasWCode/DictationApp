@@ -26,6 +26,7 @@ public sealed partial class FirstRunViewModel : ObservableObject, IDisposable
 
     [ObservableProperty] private int _step;
     [ObservableProperty] private string _apiKey = string.Empty;
+    [ObservableProperty] private string _openAiApiKey = string.Empty;
     [ObservableProperty] private string _anthropicApiKey = string.Empty;
     [ObservableProperty] private string _keyStatus = string.Empty;
     [ObservableProperty] private bool _keyValid;
@@ -129,10 +130,10 @@ public sealed partial class FirstRunViewModel : ObservableObject, IDisposable
             KeyValid = resp.IsSuccessStatusCode;
             KeyStatus = KeyValid ? "Key accepted." : $"Key rejected (HTTP {(int)resp.StatusCode}).";
         }
-        catch (Exception ex)
+        catch (Exception)
         {
             KeyValid = false;
-            KeyStatus = "Test failed: " + ex.Message;
+            KeyStatus = "Could not test the key. Check the key and connection.";
         }
     }
 
@@ -217,6 +218,7 @@ public sealed partial class FirstRunViewModel : ObservableObject, IDisposable
     {
         StopMic();
         var key = ApiKey.Trim();
+        var openAiKey = OpenAiApiKey.Trim();
         var anthropicKey = AnthropicApiKey.Trim();
         var chord = HotkeyChord.TryParse(ChordText, out var c) ? c : HotkeyChord.Default;
         await _store.UpdateAsync(s =>
@@ -224,6 +226,11 @@ public sealed partial class FirstRunViewModel : ObservableObject, IDisposable
             if (key.Length > 0)
             {
                 s.ApiKeyProtected = _secrets.Protect(key);
+            }
+
+            if (openAiKey.Length > 0)
+            {
+                s.OpenAiApiKeyProtected = _secrets.Protect(openAiKey);
             }
 
             if (anthropicKey.Length > 0)

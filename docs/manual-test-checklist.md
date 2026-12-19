@@ -9,13 +9,17 @@ Automated coverage that does not need a desktop: `dotnet test DictationApp.sln` 
 `DictationApp.exe --stream-test sample.wav` (real streaming session). `DictationApp.exe --simulate sample.wav --delay 5`
 runs the whole pipeline with a WAV in place of the microphone and pastes into whatever has focus after 5 s.
 
-## Version 0.7.0
+## Version 0.8.0
 
 Use a scratch document and invented phrases. Keep profiles, logs and recordings private.
 The profiles contain plain text. Live transcription and model previews can incur charges.
 
 | Case | Expected | Result |
 |---|---|---|
+| Upgrade from Haiku alone with the default endpoint | Settings › API lists `gpt-6-luna` first and `claude-haiku-5-5` second. A custom model list survives upgrade. | |
+| Use **Test keys** with the default models | Each available provider gets a separate result. A missing or rejected key leaves the other provider available. | |
+| Request a Formal edit with only one cleanup provider available | History shows that provider’s model after an accepted edit. | |
+| Dictate “Use the smaller room on Tuesday. Sorry, I mean the larger room on Tuesday. Keep the smaller room on Wednesday.” | An accepted correction retains the larger room on Tuesday and the smaller one on Wednesday. | |
 | Start a second recording during cleanup of the first | The bar follows the second recording. Both texts arrive in order. | |
 | Press Escape during that second recording | Only the second recording is discarded. | |
 | Move focus to a different host with a different style while cleaning | A toast asks you to review the copied text. No automatic paste occurs. | |

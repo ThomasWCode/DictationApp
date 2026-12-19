@@ -28,12 +28,18 @@ public sealed class AppSettings
     public const string SpeechModelAgent = "assemblyai-stt-3-7-realtime-agent";
     public const string SpeechModelAgentManual = SpeechModelAgent + ":manual";
     public const string DefaultLlmBaseUrl = "https://api.anthropic.com";
-    public const string DefaultLlmModel = "claude-haiku-5-5";
+    public const string DefaultLlmModel = "gpt-6-luna";
+    public const string DefaultFallbackModel = "claude-haiku-5-5";
 
-    public int SchemaVersion { get; set; } = 4;
+    public static bool IsOpenAiModel(string model) => string.Equals(model.Trim(), DefaultLlmModel, StringComparison.OrdinalIgnoreCase);
+
+    public int SchemaVersion { get; set; } = 5;
 
     /// <summary>AssemblyAI key (transcription). DPAPI-protected, base64. Never the plaintext key.</summary>
     public string? ApiKeyProtected { get; set; }
+
+    /// <summary>OpenAI key (cleanup and tone). DPAPI-protected, base64.</summary>
+    public string? OpenAiApiKeyProtected { get; set; }
 
     /// <summary>Anthropic key (cleanup and tone). DPAPI-protected, base64.</summary>
     public string? AnthropicApiKeyProtected { get; set; }
@@ -58,8 +64,8 @@ public sealed class AppSettings
 
     public string LlmModel { get; set; } = DefaultLlmModel;
 
-    /// <summary>Tried in order when the primary model fails, is overloaded or is rate-limited. None by default.</summary>
-    public List<string> LlmFallbackModels { get; set; } = [];
+    /// <summary>Tried in order when the primary model is unavailable.</summary>
+    public List<string> LlmFallbackModels { get; set; } = [DefaultFallbackModel];
 
     public bool StoreAudio { get; set; } = true;
 
@@ -117,6 +123,9 @@ public sealed class AppSettings
 
     [JsonIgnore]
     public bool HasApiKey => !string.IsNullOrEmpty(ApiKeyProtected);
+
+    [JsonIgnore]
+    public bool HasOpenAiKey => !string.IsNullOrEmpty(OpenAiApiKeyProtected);
 
     [JsonIgnore]
     public bool HasAnthropicKey => !string.IsNullOrEmpty(AnthropicApiKeyProtected);

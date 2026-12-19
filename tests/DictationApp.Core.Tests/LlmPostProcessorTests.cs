@@ -23,6 +23,12 @@ public class LlmPostProcessorTests
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var body = request.Content is null ? string.Empty : await request.Content.ReadAsStringAsync(cancellationToken);
+            if (request.Method == HttpMethod.Get)
+            {
+                Calls.Add(("warmup", body, request.Headers.Authorization?.Parameter, request.RequestUri));
+                return await script(request, Calls.Count, cancellationToken);
+            }
+
             using var doc = JsonDocument.Parse(body);
             var model = doc.RootElement.GetProperty("model").GetString() ?? string.Empty;
             // The SDK sends the key as a bearer token (API version 2026-10-21) or, on older versions, as x-api-key.
@@ -56,18 +62,102 @@ public class LlmPostProcessorTests
         string? apiKey = "sk-ant-test",
         string model = "claude-haiku-5-5",
         string? baseUrl = null,
+        string? openAiKey = null,
         params string[] fallbacks)
     {
         var handler = new ScriptedHandler(script);
         var factory = Substitute.For<IHttpClientFactory>();
         factory.CreateClient(Arg.Any<string>()).Returns(_ => new HttpClient(handler, disposeHandler: false));
         var keys = Substitute.For<IApiKeyProvider>();
+        keys.GetOpenAiApiKey().Returns(openAiKey);
         keys.GetLlmApiKey().Returns(apiKey);
         keys.GetApiKey().Returns("assemblyai-key-unused-here");
         var settings = Substitute.For<ISettingsStore>();
         settings.Current.Returns(new AppSettings { LlmModel = model, LlmFallbackModels = [.. fallbacks], LlmBaseUrl = baseUrl ?? AppSettings.DefaultLlmBaseUrl });
         var clock = new FakeTimeProvider();
         return (new LlmPostProcessor(factory, keys, settings, NullLogger<LlmPostProcessor>.Instance, clock), handler, clock);
+    }
+
+    private static HttpResponseMessage Luna(string status = "completed", string type = "output_text", string text = "We should ship on Tuesday.") =>
+        new(HttpStatusCode.OK)
+        {
+            Content = new StringContent(JsonSerializer.Serialize(new
+            {
+                status,
+                output = new object[] { new { type = "reasoning" }, new { type = "message", status = "completed", role = "assistant", content = new[] { new { type, text } } } },
+                usage = new { input_tokens = 110, input_tokens_details = new { cached_tokens = 10 }, output_tokens = 20 },
+            })),
+        };
+
+    [Fact]
+    public async Task Fast_luna_uses_tagged_input_without_storage_and_counts_cached_tokens_once()
+    {
+        var (p, handler, _) = Create((_, _, _) => Task.FromResult(Luna()), apiKey: null, model: "gpt-6-luna",
+            baseUrl: "https://example.test/proxy", openAiKey: "open");
+        const string raw = "um we should ship on Tuesday";
+        var result = await p.ProcessAsync(raw, Request, default);
+        Assert.True(result.Applied);
+        Assert.Equal("gpt-6-luna", result.Model);
+        Assert.Equal(100, result.PromptTokens);
+        Assert.Equal(10, result.CacheReadTokens);
+        Assert.Equal(0.000040m, History.CostEstimator.LlmCost(result.Model, 100, 20, 10));
+        var call = Assert.Single(handler.Calls);
+        Assert.Equal("open", call.Auth);
+        Assert.Equal("https://api.openai.com/v1/responses", call.Url!.ToString());
+        using var doc = JsonDocument.Parse(call.Body);
+        var body = doc.RootElement;
+        Assert.Equal("fast", body.GetProperty("service_tier").GetString());
+        Assert.Equal("none", body.GetProperty("reasoning").GetProperty("effort").GetString());
+        Assert.False(body.GetProperty("store").GetBoolean());
+        Assert.Equal(LlmPostProcessor.UserMessage(raw), body.GetProperty("input").GetString());
+    }
+
+    [Theory]
+    [InlineData("401")]
+    [InlineData("incomplete")]
+    [InlineData("refusal")]
+    [InlineData("changed-date")]
+    [InlineData("malformed")]
+    public async Task Failed_luna_uses_haiku_with_its_own_key(string failure)
+    {
+        var (p, handler, _) = Create((_, n, _) => Task.FromResult(n == 2 ? Ok("We should ship on Tuesday.") : failure switch
+        {
+            "401" => Error(HttpStatusCode.Unauthorized, "key"),
+            "incomplete" => Luna("incomplete"),
+            "refusal" => Luna(type: "refusal"),
+            "changed-date" => Luna(text: "We should ship on Friday."),
+            _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") },
+        }), model: "gpt-6-luna", openAiKey: "open", fallbacks: ["claude-haiku-5-5"]);
+        var result = await p.ProcessAsync("um we should ship on Tuesday", Request, default);
+        Assert.Equal("claude-haiku-5-5", result.Model);
+        Assert.Equal(["open", "sk-ant-test"], handler.Calls.Select(c => c.Auth));
+        Assert.Equal("api.anthropic.com", handler.Calls[1].Url!.Host);
+        if (failure == "401")
+        {
+            Assert.Contains("OpenAI", result.ConfigurationProblem);
+        }
+    }
+
+    [Fact]
+    public async Task Missing_openai_key_skips_luna()
+    {
+        var (p, handler, _) = Create((_, _, _) => Task.FromResult(Ok("We should ship on Tuesday.")),
+            model: "gpt-6-luna", fallbacks: ["claude-haiku-5-5"]);
+        var result = await p.ProcessAsync("um we should ship on Tuesday", Request, default);
+        Assert.Equal("claude-haiku-5-5", result.Model);
+        Assert.Equal("sk-ant-test", Assert.Single(handler.Calls).Auth);
+    }
+
+    [Fact]
+    public async Task Luna_warmup_and_probe_ignore_anthropic_endpoint()
+    {
+        var (p, handler, _) = Create((_, _, _) => Task.FromResult(Luna()), model: "gpt-6-luna", openAiKey: "open");
+        await p.WarmUpAsync(default);
+        await p.WarmUpAsync(default);
+        Assert.Equal("/v1/models/gpt-6-luna", Assert.Single(handler.Calls).Url!.AbsolutePath);
+        var probe = await p.ProbeAsync("open", "gpt-6-luna", default, "https://example.test");
+        Assert.Equal(200, probe.Status);
+        Assert.Equal("https://api.openai.com/v1/responses", handler.Calls[1].Url!.ToString());
     }
 
     [Fact]

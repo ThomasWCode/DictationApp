@@ -41,7 +41,7 @@ public static class ServiceCollectionExtensions
         {
             // The SDK sets the address from Settings; the long timeout is a backstop, as the budget cancels each attempt.
             client.Timeout = TimeSpan.FromSeconds(30);
-        });
+        }).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
         return services;
     }
 

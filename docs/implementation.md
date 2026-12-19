@@ -16,7 +16,7 @@ src/DictationApp.Core        net8.0 class library, no Windows dependencies
   Transcription/  SessionOptions, Messages (+parser), IStreamingTranscriber, AssemblyAiStreamingTranscriber,
                   TranscriptAssembler
   Cleanup/        CleanupLevel/Tone, SpokenCommandNormaliser, ListFormatter, PromptBuilder, OutputValidator,
-                  DetailGuard, WritingRules, ITextPostProcessor + Passthrough + LlmPostProcessor + PostProcessorRouter
+                  DetailGuard, WritingRules, ITextPostProcessor + Passthrough + PostProcessorRouter, LlmPostProcessor, LunaClient
   Insertion/      InsertionTextFormatter, PasteVerification
   Rules/          AppRule, AppRulesResolver (LegacyAppRules for the schema-3 migration)
   Dictionary/     DictionaryTerm, KeytermsSelector, CorrectionDiffer
@@ -107,24 +107,32 @@ build/make_icon.py, build/app.ico, build/pack.ps1
 
 - `PromptBuilder` is a string template of the plan's prompt with the level and tone instructions and one
   few-shot pair per level.
-- `LlmPostProcessor` calls Anthropic's Messages API through the official `Anthropic` NuGet SDK, on the app's named
-  `IHttpClientFactory` client (so the tests script the HTTP layer) with the SDK's own retries off;
-  `https://api.anthropic.com` by default (`LlmBaseUrl` setting). The transcript is the user message inside
-  `<transcript>` tags; no `temperature` is sent (Haiku 5.5 rejects it), thinking is disabled and effort low, per
-  model (`ThinkingFor`). Budgets are enforced with linked `CancellationTokenSource`s cancelled by
-  `TimeProvider.CreateTimer`, so the tests drive both the per-attempt and total timeouts with a
-  `FakeTimeProvider`. A 401 aborts the chain (a rejected key will not get better with another model); a 403 (a
-  model the key may not use), 429 rate limits, 529 overload, other 4xx/5xx, timeouts, a reply whose stop reason is
-  not `end_turn` (cut off at the token limit, refused) and invalid output move to the next model. The failure reason
-  keeps every attempt; a 401/403/unknown-model answer is also returned as `ConfigurationProblem`, which the
-  orchestrator toasts once per run. Text blocks are read by type, never by position. (Version 0.1.0 used the
-  AssemblyAI LLM Gateway; the user's account has no access to it, so 0.2.0 moved cleanup to Groq's free tier, and
-  0.5.0 to Anthropic; settings files are migrated to the new model IDs each time, schema 4 for the last.)
+- `LlmPostProcessor` tries a model override first, then the primary model and ordered fallbacks.
+  It removes duplicate IDs without regard to case. The default chain is `gpt-6-luna`, then `claude-haiku-5-5`.
+  A missing key or HTTP 401 skips only that provider. The next eligible model can still run.
+  Each attempt has four seconds within an eight-second total. Exhausting the chain returns locally formatted text.
+- `LunaClient` posts to the fixed OpenAI Responses endpoint `https://api.openai.com/v1/responses`.
+  It requests `service_tier: "fast"`, `reasoning.effort: "none"` and `store: false`.
+  It accepts completed assistant messages with nonempty `output_text` and rejects incomplete responses and refusals.
+  Responses includes cached reads in the input count. History subtracts them before pricing the two categories separately.
+- The configurable endpoint applies only to Anthropic Messages. Its default is `https://api.anthropic.com`.
+  The app selects the provider key by model ID. Only `gpt-6-luna` uses the OpenAI key.
+  Both providers receive the same instructions and a transcript wrapped in `<transcript>` tags.
+  Warm-up fetches Luna model metadata or requests an Anthropic token count without the transcript.
+  The Anthropic NuGet SDK uses the named `IHttpClientFactory` client with retries off.
+  Haiku requests disable thinking, set low effort and omit temperature. Text blocks are read by type.
+  Linked cancellation tokens and `TimeProvider.CreateTimer` let tests drive timeouts with `FakeTimeProvider`.
+  The orchestrator shows a recurring `ConfigurationProblem` once per run, even if another model succeeded.
+- Settings schema 5 upgrades the stock schema 4 configuration from Haiku alone to Luna Fast followed by Haiku.
+  A different primary ID, a custom endpoint or an existing fallback list preserves the previous selection.
 - `PostProcessorRouter` handles ordinary None plus Neutral locally. Explicit shortening, custom hints and
   History previews always request remote cleanup. A confirmed single connection can also finish simple replies locally.
   The fast path limits replies to 120 characters and 16 words. It excludes Formal, High, commands and complex speech.
-- `OutputValidator` checks introductions, length and word overlap. `DetailGuard` compares quantities, units,
-  date words, negations and list items after accounting for recognised corrections and numbering.
+- Both clients use `OutputValidator` for introductions, length and word overlap.
+  `DetailGuard` checks units, quantities, dates, negation and list items. It recognises English numbers through billions.
+  An explicit correction can replace one word in a repeated dated phrase.
+  “The smaller room on Tuesday? Sorry, I mean the larger room on Tuesday” keeps the second choice.
+  The check preserves later references to the smaller room and checks their order against the dates.
 - `WritingRules` protects recognised literal spans and selected keyterms. Local cleanup applies spoken commands.
   Both local and accepted model output get a single pass of phrase substitutions and optional final period removal.
   For a Concise rule, the model is asked to write phrases out. The app applies enabled abbreviations locally.
@@ -228,9 +236,9 @@ build/make_icon.py, build/app.ico, build/pack.ps1
   second for 30 s, then every 5 s, for five minutes in all. H.NotifyIcon also adds the icon itself when Explorer
   announces a new taskbar.
 - The chord recorder in Settings collects keys held together (`PreviewKeyDown`/`Up`) and writes the chord
-  text, with the hotkey service observing only while it has focus; the API tab's "Test keys" requests a streaming
-  token (proves the AssemblyAI key) and then a tiny completion with every model of the cleanup chain, reporting
-  each separately.
+  text, with the hotkey service observing only while it has focus.
+- The API tab’s **Test keys** checks AssemblyAI and requests a tiny completion from each eligible cleanup model.
+  Missing credentials and HTTP 401 affect only that provider. The results use fixed messages to avoid exposing keys.
 
 - Settings previews use the draft rules and local formatter. History’s **Clean again** calls `RecleanAsync`
   with the saved transcript and no audio. Changing selection cancels the request. Copying the preview leaves History unchanged.
@@ -241,7 +249,7 @@ Runnable with `dotnet test DictationApp.sln` (CI runs both projects; counts are 
 with every fix):
 
 - Core: assembler, state machine, normaliser, prompt builder, router, validator, cleanup client (scripted
-  `HttpMessageHandler`, fake clock for timeouts, finish_reason, 401/403/retired-model handling), formatter, paste
+  `HttpMessageHandler`, fake clock for timeouts, incomplete responses, 401/403/retired-model handling), formatter, paste
   verification, rules, keyterms, differ, SQLite repository on a temp DB, history maintenance on real files (5,001
   records, Delete all, crash recovery), settings store and Save merging, chord parsing, session options, message
   parser, cost estimator, and orchestrator scenarios with in-memory fakes (lifecycle, taps, discard, shutdown,
@@ -250,7 +258,7 @@ with every fix):
   invoking the hook's filter delegate directly with a fake clock and fake timers (no real hook), the tray icon's
   retry schedule.
 - Not covered by automated tests: real microphones, UI Automation against real apps, the actual paste into other
-  processes, the tray and windows (`--smoke` constructs them), and live AssemblyAI or Anthropic services. See the
+  processes, the tray and windows (`--smoke` constructs them), and live AssemblyAI, OpenAI or Anthropic services. See the
   [manual checklist](manual-test-checklist.md).
 
 ## Step 9: packaging and release

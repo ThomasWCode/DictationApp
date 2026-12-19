@@ -132,6 +132,25 @@ public class WritingRulesTests
         Assert.True(OutputValidator.Validate(raw, answer).IsValid);
 
     [Fact]
+    public void A_dated_correction_only_retracts_the_repeated_phrase()
+    {
+        const string rest = " We still need the smaller room on Wednesday, though, so please don't cancel that booking." +
+            " There are going to be 18 people on Tuesday and only 6 on Wednesday." +
+            " If the larger room is unavailable on Tuesday, I'd rather move the meeting online than change the date.";
+        const string raw = "For the meeting, can we use the smaller room on Tuesday? Sorry, I mean the larger room on Tuesday." + rest;
+        const string corrected = "For the meeting, can we use the larger room on Tuesday?" + rest;
+
+        Assert.True(OutputValidator.Validate(raw, corrected).IsValid);
+        Assert.False(OutputValidator.Validate(raw, "For the meeting, can we use the smaller room on Tuesday?" + rest).IsValid);
+        Assert.False(OutputValidator.Validate(raw, corrected.Replace("smaller room", "larger room", StringComparison.Ordinal)).IsValid);
+        Assert.False(OutputValidator.Validate(raw, corrected.Replace("18 people on Tuesday", "18 people", StringComparison.Ordinal)).IsValid);
+        Assert.False(OutputValidator.Validate(raw, corrected.Replace("6 on Wednesday", "8 on Wednesday", StringComparison.Ordinal)).IsValid);
+        Assert.False(OutputValidator.Validate("Meet on Tuesday. Call on Tuesday.", "Meet on Tuesday. Call.").IsValid);
+        Assert.False(OutputValidator.Validate("Use the smaller room on Tuesday. Sorry, I mean the later train on Tuesday.",
+            "Use the later train on Tuesday.").IsValid);
+    }
+
+    [Fact]
     public void A_spoken_correction_replaces_the_quantity_but_an_unspoken_change_is_rejected()
     {
         const string raw = "By the way, please send the order for 45 boxes. Actually, make that 54 boxes.";
@@ -145,8 +164,10 @@ public class WritingRulesTests
     [Fact]
     public async Task Only_fast_finished_replies_skip_the_model()
     {
+        var settings = Substitute.For<ISettingsStore>();
+        settings.Current.Returns(new AppSettings());
         var llm = new LlmPostProcessor(Substitute.For<IHttpClientFactory>(), Substitute.For<IApiKeyProvider>(),
-            Substitute.For<ISettingsStore>(), NullLogger<LlmPostProcessor>.Instance);
+            settings, NullLogger<LlmPostProcessor>.Instance);
         var router = new PostProcessorRouter(new PassthroughPostProcessor(), llm);
         foreach (var raw in new[] { "Thanks!", "Yes", "By the way, I don't know.", "See you tomorrow.", "No problem", "Is that all?" })
         {

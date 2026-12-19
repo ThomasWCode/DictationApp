@@ -9,7 +9,11 @@ internal static class DetailGuard
     private static readonly Regex Marker = new(@"(?m)^[ \t]*(?:[-*•]|[0-9]{1,2}[.)])[ \t]+");
     private static readonly Regex Correction = new(@"\b[\p{L}\d]+[, ]+(?:no,? i mean|i mean|sorry|correction|no,|(?<=, )no|no(?= \d)|(?:actually[, ]+)?make that)[, ]+(?=[\p{L}\d])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex RevisedQuantity = new(@"(?<![\p{L}\d])[$£€]?[+\-−]?\d+(?:[.,:/]\d+)*(?: *([\p{L}]+|%|°[cf]))?[.!?, ]+(?:actually[, ]+)?(?:make that|no(?:,? i mean)?|sorry|i mean|correction)[, ]+([$£€]?[+\-−]?\d+(?:[.,:/]\d+)*)(?= *([\p{L}]+|%|°[cf])|[.!?, ]|$)");
-    private static readonly Regex DateWord = new(@"\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tomorrow|yesterday|tonight|noon|midnight)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private const string DatePattern = @"\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tomorrow|yesterday|tonight|noon|midnight)\b";
+    private static readonly Regex DateWord = new(DatePattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex RevisedPhrase = new(
+        @"\b(?:the|an?) +([\p{L}]+) +((?:[\p{L}]+ +){1,3}" + DatePattern +
+        @")[.?!,]+ +(?:sorry[, ]+)?(?:i mean|make that|correction)[, ]+(?:the|an?) +([\p{L}]+) +\2\b");
     private static readonly Regex Negative = new(@"\b(?:no|not|never|nothing|neither|nobody|none|without|nowhere|nor)\b");
     private static readonly string[] Small = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".Split(' ');
     private static readonly string[] Tens = "twenty thirty forty fifty sixty seventy eighty ninety".Split(' ');
@@ -28,12 +32,19 @@ internal static class DetailGuard
 
     internal static bool HasNumber(string text) => text.Any(char.IsDigit) || NumberWords.IsMatch(text.ToLowerInvariant());
 
-    internal static string Canonical(string text)
+    internal static string Canonical(string text, HashSet<string>? revisedTerms = null)
     {
         // Resolve the whole quantity before the single-word correction can leave its old number behind.
         text = RevisedQuantity.Replace(NormaliseNumbers(text), m => m.Groups[3].Success
             ? m.Groups[2].Value
             : $"{m.Groups[2].Value} {m.Groups[1].Value}".TrimEnd());
+        // Only retract a repeated dated phrase when the correction repeats the same noun and date.
+        text = RevisedPhrase.Replace(text, m =>
+        {
+            revisedTerms?.Add(m.Groups[1].Value);
+            revisedTerms?.Add(m.Groups[3].Value);
+            return m.Groups[3].Value + " " + m.Groups[2].Value;
+        });
         var corrected = Correction.Replace(text, "");
         return IsList(corrected) ? Marker.Replace(corrected, "") : corrected;
     }
@@ -53,7 +64,8 @@ internal static class DetailGuard
 
     internal static string? Check(string source, string answer)
     {
-        var before = Canonical(source);
+        var revisedTerms = new HashSet<string>(StringComparer.Ordinal);
+        var before = Canonical(source, revisedTerms);
         var after = Canonical(answer);
         if (!Quantities(before).SequenceEqual(Quantities(after)))
         {
@@ -63,6 +75,16 @@ internal static class DetailGuard
         if (!DateWord.Matches(before).Select(m => m.Value).SequenceEqual(DateWord.Matches(after).Select(m => m.Value), StringComparer.OrdinalIgnoreCase))
         {
             return "changed-date";
+        }
+
+        if (revisedTerms.Count > 0)
+        {
+            // The retracted word may still be correct for another date. Keep both words in date order.
+            bool Relevant(string word) => revisedTerms.Contains(word) || DateWord.IsMatch(word);
+            if (!OutputValidator.Words(before).Where(Relevant).SequenceEqual(OutputValidator.Words(answer).Where(Relevant)))
+            {
+                return "changed-correction";
+            }
         }
 
         if (!Negatives(before).SequenceEqual(Negatives(after)))
