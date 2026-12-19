@@ -141,6 +141,9 @@ public class WritingRulesTests
         const string corrected = "For the meeting, can we use the larger room on Tuesday?" + rest;
 
         Assert.True(OutputValidator.Validate(raw, corrected).IsValid);
+        Assert.True(OutputValidator.Validate(raw, raw).IsValid);
+        Assert.True(OutputValidator.Validate(raw, raw.Replace("don't", "do not", StringComparison.Ordinal)).IsValid);
+        Assert.False(OutputValidator.Validate(raw, raw.Replace("larger room on Tuesday.", "smaller room on Tuesday.", StringComparison.Ordinal)).IsValid);
         Assert.False(OutputValidator.Validate(raw, "For the meeting, can we use the smaller room on Tuesday?" + rest).IsValid);
         Assert.False(OutputValidator.Validate(raw, corrected.Replace("smaller room", "larger room", StringComparison.Ordinal)).IsValid);
         Assert.False(OutputValidator.Validate(raw, corrected.Replace("18 people on Tuesday", "18 people", StringComparison.Ordinal)).IsValid);

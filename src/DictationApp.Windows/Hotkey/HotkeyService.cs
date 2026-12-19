@@ -567,6 +567,14 @@ public sealed class HotkeyService : IHotkeyService, IDisposable
         }
     }
 
+    /// <summary>Complete when every handler queued so far has run. Tests use this without installing a keyboard hook.</summary>
+    internal Task DrainAsync()
+    {
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Raise(done.SetResult);
+        return done.Task;
+    }
+
     private async Task DispatchLoopAsync()
     {
         await foreach (var handler in _dispatch.Reader.ReadAllAsync().ConfigureAwait(false))

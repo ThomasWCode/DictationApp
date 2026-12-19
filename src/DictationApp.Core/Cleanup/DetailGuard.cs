@@ -81,7 +81,7 @@ internal static class DetailGuard
         {
             // The retracted word may still be correct for another date. Keep both words in date order.
             bool Relevant(string word) => revisedTerms.Contains(word) || DateWord.IsMatch(word);
-            if (!OutputValidator.Words(before).Where(Relevant).SequenceEqual(OutputValidator.Words(answer).Where(Relevant)))
+            if (!OutputValidator.Words(before).Where(Relevant).SequenceEqual(OutputValidator.Words(after).Where(Relevant)))
             {
                 return "changed-correction";
             }
