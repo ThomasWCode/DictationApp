@@ -4,7 +4,7 @@ Hold-to-talk dictation for Windows in the style of Wispr Flow, built on Assembly
 release: cleaned-up text lands in whatever text box has focus. If nothing editable has focus the text goes to the
 clipboard with a toast. Native .NET 8 + WPF, tray-resident, ~60 MB idle.
 
-## Dictation in 0.9.0
+## Dictation in 0.10.0
 
 - **Record again** once the microphone stops. The previous dictation can finish processing while you speak.
   The app delivers the results in order.
@@ -12,6 +12,7 @@ clipboard with a toast. Native .NET 8 + WPF, tray-resident, ~60 MB idle.
   Upgrading switches every Universal-3.5 Pro selection to manual once. Other choices stay as they are.
   You can switch back in Settings › API. Double-tap the chord for hands-free recording.
 - **Cleanup** can format simple replies locally. Remote edits default to GPT-6 Luna Fast, then Claude Haiku 5.5.
+  Luna streams its reply to reduce waiting time. The app checks the complete text before inserting it once.
   Local formatting still works if neither is available. Press Tab just before releasing the chord to shorten a dictation.
 - **App rules** control tone, cleanup, paste mode, abbreviations and corrections per process or website.
   Preview a sample locally. Use the Flow bar chips or arrow keys to change tone and cleanup while recording.
