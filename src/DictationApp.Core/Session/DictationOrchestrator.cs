@@ -249,7 +249,7 @@ public sealed class DictationOrchestrator : BackgroundService
         try
         {
             var settings = _settings.Current;
-            var transcript = await TranscribeWavAsync(record.AudioPath, RetryReplaySpeed, null, token).ConfigureAwait(false);
+            var transcript = await TranscribeWavAsync(record.AudioPath, RetryReplaySpeed, null, token, TermContext(record, record.RawTranscript)).ConfigureAwait(false);
             record.CostEstimate = (record.CostEstimate ?? 0m) + CostEstimator.SttCost(settings.SpeechModel, BilledDuration(transcript.Termination, transcript.WallClock));
             record.UpdatedAt = _time.GetUtcNow();
             if (transcript.Termination is null)
@@ -273,7 +273,7 @@ public sealed class DictationOrchestrator : BackgroundService
                 return RetryResult.GiveUp;
             }
 
-            var request = WritingOptions.For(record).Request(record, settings, KeytermsSelector.Select(settings.Dictionary),
+            var request = WritingOptions.For(record).Request(record, settings, CleanupTerms(settings, record, transcript.Text),
                 transcript.PauseMarkedText, record.Shortened);
             var result = await _postProcessor.ProcessAsync(transcript.Text, request, token).ConfigureAwait(false);
             ReportCleanupProblem(result);
@@ -385,7 +385,7 @@ public sealed class DictationOrchestrator : BackgroundService
     }
 
     /// <summary>Streams a WAV file through a fresh transcriber session. Used by retry and <c>--stream-test</c>.</summary>
-    public async Task<WavTranscription> TranscribeWavAsync(string wavPath, double speed, Action<TurnMessage>? onTurn, CancellationToken ct)
+    public async Task<WavTranscription> TranscribeWavAsync(string wavPath, double speed, Action<TurnMessage>? onTurn, CancellationToken ct, string? termContext = null)
     {
         await _replayGate.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -413,7 +413,7 @@ public sealed class DictationOrchestrator : BackgroundService
 
             using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             connectCts.CancelAfter(ConnectTimeout + TimeSpan.FromSeconds(2));
-            var options = BuildSessionOptions(settings);
+            var options = BuildSessionOptions(settings, termContext);
             var sw = Stopwatch.StartNew();
             try
             {
@@ -758,6 +758,7 @@ public sealed class DictationOrchestrator : BackgroundService
 
             session.Context = await Task.WhenAny(lookup, deadline).ConfigureAwait(false) == lookup ? await lookup.ConfigureAwait(false) : LookupTimedOut();
             session.Mark("lookup");
+            RefreshKeyterms(session, _settings.Current);
             // The bar already shows Listening, so an arrow key or chip may have changed the tone or level meanwhile:
             // that choice wins over the rule's, and is remembered now that it is known which rule it belongs to.
             var rule = AppRulesResolver.Resolve(session.Context, settings.AppRules, settings.DefaultTone, settings.DefaultCleanupLevel, settings.PasteMode);
@@ -961,7 +962,7 @@ public sealed class DictationOrchestrator : BackgroundService
             record.Tone = session.Tone;
             record.Level = session.Level;
             record.Shortened = session.Shorten || session.Rule.Concise;
-            var keyterms = KeytermsSelector.Select(settings.Dictionary);
+            var keyterms = CleanupTerms(settings, record, rawText);
             var request = WritingOptions.From(session.Rule).Request(record, settings, keyterms,
                 session.Assembler.PauseMarkedText, record.Shortened, confirmed: !session.Assembler.HasOpenTurn && session.Connections == 1);
             session.Mark("cleanupStart");
@@ -1167,6 +1168,7 @@ public sealed class DictationOrchestrator : BackgroundService
             }
 
             var t = _transcribers.Create();
+            session.SentTerms = null;
             session.AttachTranscriber(t);
             var fault = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
             var segmentStartMs = new long[1];
@@ -1198,7 +1200,10 @@ public sealed class DictationOrchestrator : BackgroundService
                         throw new IOException("Simulated outage");
                     }
 
-                    await t.ConnectAsync(BuildSessionOptions(settings), connectCts.Token).ConfigureAwait(false);
+                    var options = BuildSessionOptions(settings, TermContext(session.Context));
+                    await t.ConnectAsync(options, connectCts.Token).ConfigureAwait(false);
+                    session.SentTerms = options.Keyterms;
+                    RefreshKeyterms(session, _settings.Current);
                     connected = true;
                 }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested)
@@ -1833,10 +1838,36 @@ public sealed class DictationOrchestrator : BackgroundService
     public static PasteMode PasteModeFor(ForegroundContext target, AppSettings settings) =>
         AppRulesResolver.Resolve(target, settings.AppRules, settings.DefaultTone, settings.DefaultCleanupLevel, settings.PasteMode).PasteMode;
 
-    private SessionOptions BuildSessionOptions(AppSettings settings) => new()
+    // Rank only existing dictionary entries. Never include the title itself in a provider request.
+    private static string TermContext(ForegroundContext target) =>
+        $"{target.ProcessName} {target.UrlHost} {target.WindowTitle}";
+
+    private static string TermContext(DictationRecord record, string text) =>
+        $"{record.ProcessName} {record.Url} {record.WindowTitle} {text}";
+
+    private static IReadOnlyList<string> CleanupTerms(AppSettings settings, DictationRecord record, string text) =>
+        KeytermsSelector.Select(settings.Dictionary, context: TermContext(record, text));
+
+    // Lookup and Begin race by design. Whichever finishes second can refresh an oversubscribed dictionary.
+    private void RefreshKeyterms(DictationSession session, AppSettings settings)
+    {
+        if (session.SentTerms is not { } sent)
+        {
+            return;
+        }
+
+        var terms = KeytermsSelector.Select(settings.Dictionary, context: TermContext(session.Context));
+        if (!sent.SequenceEqual(terms))
+        {
+            session.SentTerms = terms;
+            _ = session.PushKeytermsAsync(terms, _logger);
+        }
+    }
+
+    private SessionOptions BuildSessionOptions(AppSettings settings, string? termContext) => new()
     {
         SpeechModel = settings.SpeechModel,
-        Keyterms = KeytermsSelector.Select(settings.Dictionary),
+        Keyterms = KeytermsSelector.Select(settings.Dictionary, context: termContext),
         LanguageCodes = string.IsNullOrWhiteSpace(settings.LanguageCodes) ? null : settings.LanguageCodes,
         MinTurnSilenceMs = DictationMinTurnSilenceMs,
         MaxTurnSilenceMs = DictationMaxTurnSilenceMs,
@@ -1925,7 +1956,7 @@ public sealed class DictationOrchestrator : BackgroundService
         }
 
         var settings = _settings.Current;
-        var request = WritingOptions.For(record).Request(record, settings, KeytermsSelector.Select(settings.Dictionary),
+        var request = WritingOptions.For(record).Request(record, settings, CleanupTerms(settings, record, record.RawTranscript),
             null, concise, force: true);
         var result = await _postProcessor.ProcessAsync(record.RawTranscript, request, ct).ConfigureAwait(false);
         ReportCleanupProblem(result);
@@ -1967,7 +1998,7 @@ public sealed class DictationOrchestrator : BackgroundService
         ApplyHotkeySettings(settings);
         if (_session is { } s && _machine.State is DictationState.Recording)
         {
-            _ = s.PushKeytermsAsync(KeytermsSelector.Select(settings.Dictionary), _logger);
+            RefreshKeyterms(s, settings);
         }
 
         if (_machine.IsIdle)
@@ -2135,7 +2166,8 @@ public sealed class DictationOrchestrator : BackgroundService
 
         public TranscriptAssembler Assembler { get; } = new();
 
-        public ForegroundContext Context { get; set; } = ForegroundContext.Unknown;
+        public volatile ForegroundContext Context = ForegroundContext.Unknown;
+        public volatile IReadOnlyList<string>? SentTerms;
 
         public ResolvedRule Rule { get; set; } = new(Tone.Neutral, CleanupLevel.Light, PasteMode.CtrlV, null, "default");
 

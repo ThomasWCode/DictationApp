@@ -257,6 +257,21 @@ later. It was the first such failure in two weeks of logs; the start before it t
 - **Windows keys** can come from user variables `DICTATIONAPP_OPENAI_API_KEY` and `CLAUDE_DICTATIONAPP_API_KEY`.
   Stored keys win. Reading user variables directly lets the tray app pick up changes while running.
 
+## Manual turns and dictionary matching in 0.9.0
+
+- **Speech model** defaults to Realtime Agent 3.7 manual. Older settings only record the model ID.
+  The app cannot tell whether someone chose Pro explicitly. Every saved Pro selection therefore changes once.
+  Other choices stay intact. Selecting Pro after migration keeps it on subsequent launches.
+- **End of speech** uses `ForceEndpoint` without adding silence in manual mode.
+  A recent formatted final can arrive without any partial transcript.
+  The nine-second limit leaves one second of margin before the ten-second safety timeout.
+  Older or uncertain endings and a backlog over 1.5 seconds still require a summary.
+- **Corrections** can span sentence breaks. The validator checks the revised quantity and any later negation.
+  A period between a bullet count and its item can come from a pause. The formatter rejoins them.
+- **Dictionary selection** uses the app, title, host and available transcript locally to rank saved terms.
+  Stars take priority. Matching never adds arbitrary title text to the vocabulary.
+  Spoken filename variants must identify a single selected filename before the formatter restores its spelling.
+
 ## Scope changes
 
 - 2026-09-22: the Android companion app was dropped at the user's request; only the Windows app is delivered.

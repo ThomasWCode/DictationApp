@@ -180,6 +180,17 @@ public sealed class JsonSettingsStore : ISettingsStore
             _logger.LogInformation("Migrated settings to schema v5");
         }
 
+        if (settings.SchemaVersion == 5)
+        {
+            if (settings.SpeechModel == AppSettings.SpeechModelPro)
+            {
+                settings.SpeechModel = AppSettings.SpeechModelAgentManual;
+            }
+
+            settings.SchemaVersion = 6;
+            _logger.LogInformation("Migrated settings to schema v6");
+        }
+
         return settings;
     }
 

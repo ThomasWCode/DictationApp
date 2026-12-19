@@ -49,7 +49,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private bool _hasOpenAiKey;
     [ObservableProperty] private string _anthropicApiKey = string.Empty;
     [ObservableProperty] private bool _hasAnthropicKey;
-    [ObservableProperty] private string _speechModel = AppSettings.SpeechModelPro;
+    [ObservableProperty] private string _speechModel = AppSettings.SpeechModelAgentManual;
     [ObservableProperty] private string _llmBaseUrl = AppSettings.DefaultLlmBaseUrl;
     [ObservableProperty] private string _llmModel = AppSettings.DefaultLlmModel;
     [ObservableProperty] private string _llmFallbackModels = string.Empty;
@@ -132,7 +132,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     public ObservableCollection<AppRule> AppRules { get; } = [];
 
     public IReadOnlyList<string> SpeechModels { get; } =
-        [AppSettings.SpeechModelPro, AppSettings.SpeechModelStandard, AppSettings.SpeechModelAgent, AppSettings.SpeechModelAgentManual];
+        [AppSettings.SpeechModelAgentManual, AppSettings.SpeechModelAgent, AppSettings.SpeechModelPro, AppSettings.SpeechModelStandard];
 
     public IReadOnlyList<Tone> Tones { get; } = Enum.GetValues<Tone>();
 
@@ -502,7 +502,8 @@ public sealed partial class SettingsViewModel : ObservableObject
     {
         var context = ForegroundContext.Unknown with { ProcessName = PreviewProcess.Trim(), Url = PreviewUrl.Trim() };
         var rule = AppRulesResolver.Resolve(context, AppRules, DefaultTone, DefaultCleanupLevel, _store.Current.PasteMode);
-        var request = new PostProcessRequest(rule.Level, rule.Tone, KeytermsSelector.Select(Dictionary), context.ProcessName,
+        var terms = KeytermsSelector.Select(Dictionary, context: $"{context.ProcessName} {context.UrlHost} {PreviewInput}");
+        var request = new PostProcessRequest(rule.Level, rule.Tone, terms, context.ProcessName,
             context.Url, rule.Hint, Concise: rule.Concise, RuleShortening: rule.Concise, Fast: rule.Fast, Acronyms: rule.Acronyms, ClipWords: rule.ClipWords,
             OmitPeriod: rule.OmitPeriod, Replacements: CorrectionPairs.Merge(Replacements, rule.Replacements));
         static string State(bool enabled) => enabled ? "on" : "off";

@@ -9,6 +9,21 @@ Automated coverage that does not need a desktop: `dotnet test DictationApp.sln` 
 `DictationApp.exe --stream-test sample.wav` (real streaming session). `DictationApp.exe --simulate sample.wav --delay 5`
 runs the whole pipeline with a WAV in place of the microphone and pastes into whatever has focus after 5 s.
 
+## Version 0.9.0
+
+- [ ] Confirm a fresh installation uses Realtime Agent 3.7 manual.
+- [ ] Upgrade a Pro installation. Check that manual is selected. Switch back to Pro, restart and check it stays selected.
+- [ ] Upgrade with automatic Agent or Universal Streaming selected. Check the model stays unchanged.
+- [ ] In manual mode, finish a short phrase before any partial text appears. Check the complete ending in History.
+- [ ] Pause for ten seconds, add another word and stop. Check that the last word survives or the recording awaits Retry.
+- [ ] Check “Send 45 boxes— no, 54 boxes” and “Send 45 boxes. No. 54 boxes.” An accepted correction keeps 54.
+- [ ] Say “bullet point two cables, bullet point one charger”. Check for `- 2 cables` and `- 1 charger`.
+- [ ] Save `processTabPanels.test.ts`. Check “process tab panels dot test dot t s” and `process-tab-panels.test.ts` restore its spelling.
+- [ ] Check “Whisper Flow”, “p n p m build” and “p n p m dev” become `Wispr Flow`, `pnpm build` and `pnpm dev`.
+- [ ] In a test profile with over 100 terms, star a rare filename. Check its spoken form restores the saved spelling.
+- [ ] Repeat with an unstarred filename matching the active window title. Check for the exact spelling in History.
+- [ ] Restore the original speech model and remove the test terms.
+
 ## Version 0.8.1
 
 - [ ] With cleanup set to None, a tone edit can retain both parts of a spoken correction.

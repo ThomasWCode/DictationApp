@@ -8,7 +8,11 @@ internal static class DetailGuard
 {
     private static readonly Regex Marker = new(@"(?m)^[ \t]*(?:[-*•]|[0-9]{1,2}[.)])[ \t]+");
     private static readonly Regex Correction = new(@"\b[\p{L}\d]+[, ]+(?:no,? i mean|i mean|sorry|correction|no,|(?<=, )no|no(?= \d)|(?:actually[, ]+)?make that)[, ]+(?=[\p{L}\d])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-    private static readonly Regex RevisedQuantity = new(@"(?<![\p{L}\d])[$£€]?[+\-−]?\d+(?:[.,:/]\d+)*(?: *([\p{L}]+|%|°[cf]))?[.!?, ]+(?:actually[, ]+)?(?:make that|no(?:,? i mean)?|sorry|i mean|correction)[, ]+([$£€]?[+\-−]?\d+(?:[.,:/]\d+)*)(?= *([\p{L}]+|%|°[cf])|[.!?, ]|$)");
+    // Allow a pause or dash around the correction, but never consume a minus sign on the revised value.
+    private static readonly Regex RevisedQuantity = new(
+        @"(?<![\p{L}\d])[$£€]?[+\-−]?\d+(?:[.,:/]\d+)*(?: *([\p{L}]+|%|°[cf]))?" +
+        @"[.!?,:;—– ]+(?:actually[, ]+)?(?:make that|no(?:,? i mean)?|sorry|i mean|correction)[.!?,:;—– ]+" +
+        @"([$£€]?[+\-−]?\d+(?:[.,:/]\d+)*)(?= *([\p{L}]+|%|°[cf])|[.!?,:;—– ]|$)");
     private const string DatePattern = @"\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tomorrow|yesterday|tonight|noon|midnight)\b";
     private static readonly Regex DateWord = new(DatePattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex RevisedPhrase = new(
@@ -64,6 +68,12 @@ internal static class DetailGuard
 
     internal static string? Check(string source, string answer)
     {
+        // Only the speaker can retract a quantity. A model reply must already contain the final value.
+        if (RevisedQuantity.IsMatch(NormaliseNumbers(answer)))
+        {
+            return "unresolved-correction";
+        }
+
         var revisedTerms = new HashSet<string>(StringComparer.Ordinal);
         var before = Canonical(source, revisedTerms);
         var after = Canonical(answer);
@@ -105,7 +115,9 @@ internal static class DetailGuard
             {
                 var start = m.Index + m.Length;
                 var end = text.IndexOf('\n', start);
-                return OutputValidator.Words(Canonical(text[start..(end < 0 ? text.Length : end)]));
+                // A matching count cannot prove that the item itself survived.
+                return OutputValidator.Words(Canonical(text[start..(end < 0 ? text.Length : end)]))
+                    .Where(word => word.Any(char.IsLetter)).ToList();
             }
 
             var input = items.Select(m => Item(source, m)).ToList();

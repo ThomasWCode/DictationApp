@@ -20,6 +20,8 @@ public sealed class AssemblyAiStreamingTranscriber : IStreamingTranscriber
 
     // The server's min_turn_silence when a session does not set one (the smallest, so the strictest bound).
     private const int DefaultMinTurnSilenceMs = 100;
+    // Manual mode has a 10 s silence safety net. Leave a second of margin for word timing.
+    private const int ManualFinalWindowMs = 9000;
     private static readonly TimeSpan EndOfTurnWaitOpen = TimeSpan.FromMilliseconds(1500);
     private static readonly TimeSpan EndOfTurnWaitClosed = TimeSpan.FromMilliseconds(400);
     private static readonly TimeSpan TerminationWait = TimeSpan.FromMilliseconds(1000);
@@ -174,10 +176,10 @@ public sealed class AssemblyAiStreamingTranscriber : IStreamingTranscriber
             // 2. ForceEndpoint and wait for the closing Turn.
             // The server handles ForceEndpoint after every frame sent before it, so its end of the turn open now covers
             // all the speech; an earlier turn's end (its formatted copy, late) is not waited for. The caller is told the
-            // turns are closed only for an end of turn that must be that reply (see Dispatch). With no turn open the
-            // client cannot tell a finished transcript from a server still catching up: it waits for the summary.
+            // turns are closed only for an end of turn that must be that reply (see Dispatch). A manual session may
+            // receive its first words only after release. Never treat a duplicate closed turn as that reply.
             var hadOpenTurn = _hasOpenTurn;
-            _closingTurnFrom = hadOpenTurn ? _lastTurnOrder : int.MinValue;
+            _closingTurnFrom = hadOpenTurn ? _lastTurnOrder : _manual ? _lastTurnOrder + 1 : int.MinValue;
             Interlocked.Exchange(ref _forcedAtMs, Interlocked.Read(ref _sentBytes) * 1000 / (AudioFrame.SampleRate * 2));
             var eot = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             _endOfTurnTcs = eot;
@@ -185,10 +187,11 @@ public sealed class AssemblyAiStreamingTranscriber : IStreamingTranscriber
             try
             {
                 var coversAll = await eot.Task.WaitAsync(hadOpenTurn ? EndOfTurnWaitOpen : EndOfTurnWaitClosed, token).ConfigureAwait(false);
-                if (hadOpenTurn && coversAll)
+                if ((hadOpenTurn || _manual) && coversAll)
                 {
                     // The closing turn is in: the transcript is whole, and the caller need not wait for the summary.
                     turnsClosed?.Invoke();
+                    _logger.LogDebug("Confirmed final turn after {Elapsed} ms (manual={Manual})", sw.ElapsedMilliseconds, _manual);
                 }
                 else if (hadOpenTurn)
                 {
@@ -204,7 +207,11 @@ public sealed class AssemblyAiStreamingTranscriber : IStreamingTranscriber
             await SendJsonAsync(new { type = "Terminate" }, token).ConfigureAwait(false);
             try
             {
-                termination = await _terminationTcs.Task.WaitAsync(TerminationWait, token).ConfigureAwait(false);
+                // File replays require a summary, which the agent often sends after the live billing wait.
+                // Let them use the remaining hard cap. Live insertions keep their shorter wait.
+                termination = turnsClosed is null
+                    ? await _terminationTcs.Task.WaitAsync(token).ConfigureAwait(false)
+                    : await _terminationTcs.Task.WaitAsync(TerminationWait, token).ConfigureAwait(false);
             }
             catch (TimeoutException)
             {
@@ -413,11 +420,12 @@ public sealed class AssemblyAiStreamingTranscriber : IStreamingTranscriber
                 TurnReceived?.Invoke(turn);
                 if (turn.EndOfTurn && (turn.TurnIsFormatted || !_formatTurns) && turn.TurnOrder >= _closingTurnFrom)
                 {
-                    // The server ends a turn by itself only after min_turn_silence without speech, so an end whose last
-                    // word is closer than that to the end of the audio is its reply to ForceEndpoint, which comes after
-                    // all the audio. Only then, and only for the latest turn, is the transcript known to be whole.
+                    // An automatic final may already be in flight after min_turn_silence. That setting is omitted
+                    // in manual mode, where a pause only closes the turn at the server's safety timeout.
                     var lastWordEnd = turn.Words is { Count: > 0 } words ? (long?)words[^1].End : null;
-                    _endOfTurnTcs?.TrySetResult(latest && lastWordEnd is { } end && Interlocked.Read(ref _forcedAtMs) - end < Interlocked.Read(ref _minTurnSilenceMs));
+                    var window = _manual ? ManualFinalWindowMs : Interlocked.Read(ref _minTurnSilenceMs);
+                    var forced = Interlocked.Read(ref _forcedAtMs);
+                    _endOfTurnTcs?.TrySetResult(latest && lastWordEnd is > 0 && lastWordEnd <= forced && forced - lastWordEnd < window);
                 }
 
                 break;

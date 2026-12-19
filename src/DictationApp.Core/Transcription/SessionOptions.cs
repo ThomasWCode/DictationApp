@@ -8,7 +8,7 @@ public sealed record SessionOptions
 {
     public const int MaxPromptLength = 1750;
 
-    public string SpeechModel { get; init; } = "universal-3-5-pro";
+    public string SpeechModel { get; init; } = Settings.AppSettings.SpeechModelAgentManual;
 
     public int SampleRate { get; init; } = 16_000;
 

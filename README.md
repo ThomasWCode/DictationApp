@@ -4,12 +4,13 @@ Hold-to-talk dictation for Windows in the style of Wispr Flow, built on Assembly
 release: cleaned-up text lands in whatever text box has focus. If nothing editable has focus the text goes to the
 clipboard with a toast. Native .NET 8 + WPF, tray-resident, ~60 MB idle.
 
-## Dictation in 0.8.1
+## Dictation in 0.9.0
 
 - **Record again** once the microphone stops. The previous dictation can finish processing while you speak.
   The app delivers the results in order.
-- **Speech recognition** uses AssemblyAI Universal-3.5 Pro by default. Settings › API also offers the real-time
-  agent with automatic or manual turns. Double-tap the chord for hands-free recording.
+- **Realtime Agent 3.7** uses manual turns by default. Finishing the recording asks AssemblyAI to close the turn.
+  Upgrading switches every Universal-3.5 Pro selection to manual once. Other choices stay as they are.
+  You can switch back in Settings › API. Double-tap the chord for hands-free recording.
 - **Cleanup** can format simple replies locally. Remote edits default to GPT-6 Luna Fast, then Claude Haiku 5.5.
   Local formatting still works if neither is available. Press Tab just before releasing the chord to shorten a dictation.
 - **App rules** control tone, cleanup, paste mode, abbreviations and corrections per process or website.
@@ -17,6 +18,7 @@ clipboard with a toast. Native .NET 8 + WPF, tray-resident, ~60 MB idle.
 - **History** lets you search, play recordings, retry failed dictations or undo an AI edit.
   **Clean again** previews another edit of the saved transcript without replaying the audio.
 - **Correct last dictation** proposes dictionary terms and optional phrase replacements.
+  Starred terms come first. The app uses context to prioritise other matches and restore saved filenames.
   Settings › Dictionary can exchange terms, corrections and compatible rules with Android.
   Keep exported profiles private. They contain your words and app hints.
 

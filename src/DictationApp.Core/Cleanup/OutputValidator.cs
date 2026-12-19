@@ -40,7 +40,7 @@ public static partial class OutputValidator
             return new ValidationResult(false, string.Empty, "empty");
         }
 
-        var text = Strip(modelOutput);
+        var text = ListFormatter.JoinBulletQuantities(Strip(modelOutput));
         if (text.Length == 0)
         {
             return new ValidationResult(false, text, "empty");
