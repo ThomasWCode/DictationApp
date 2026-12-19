@@ -1,3 +1,4 @@
+using System.IO.Pipelines;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -78,15 +79,23 @@ public class LlmPostProcessorTests
         return (new LlmPostProcessor(factory, keys, settings, NullLogger<LlmPostProcessor>.Instance, clock), handler, clock);
     }
 
-    private static HttpResponseMessage Luna(string status = "completed", string type = "output_text", string text = "We should ship on Tuesday.") =>
+    private static string LunaResponse(string status = "completed", string type = "output_text", string text = "We should ship on Tuesday.") =>
+        JsonSerializer.Serialize(new
+        {
+            status,
+            output = new object[] { new { type = "reasoning" }, new { type = "message", status = "completed", role = "assistant", content = new[] { new { type, text } } } },
+            usage = new { input_tokens = 110, input_tokens_details = new { cached_tokens = 10 }, output_tokens = 20 },
+        });
+
+    private const string Delta = "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"We should ship\",\"sequence_number\":3}\n\n";
+
+    private static string Completed(string response) =>
+        "event: response.completed\r\ndata: {\"type\":\"response.completed\",\"sequence_number\":8,\r\ndata: \"response\":" + response + "}\r\n\r\n";
+
+    private static HttpResponseMessage Luna(string? events = null) =>
         new(HttpStatusCode.OK)
         {
-            Content = new StringContent(JsonSerializer.Serialize(new
-            {
-                status,
-                output = new object[] { new { type = "reasoning" }, new { type = "message", status = "completed", role = "assistant", content = new[] { new { type, text } } } },
-                usage = new { input_tokens = 110, input_tokens_details = new { cached_tokens = 10 }, output_tokens = 20 },
-            })),
+            Content = new StringContent(events ?? ": keepalive\n\n" + Delta + Completed(LunaResponse()), Encoding.UTF8, "text/event-stream"),
         };
 
     [Fact]
@@ -98,7 +107,9 @@ public class LlmPostProcessorTests
         var result = await p.ProcessAsync(raw, Request, default);
         Assert.True(result.Applied);
         Assert.Equal("gpt-6-luna", result.Model);
+        Assert.Equal("We should ship on Tuesday.", result.Text);
         Assert.Equal(100, result.PromptTokens);
+        Assert.Equal(20, result.CompletionTokens);
         Assert.Equal(10, result.CacheReadTokens);
         Assert.Equal(0.000040m, History.CostEstimator.LlmCost(result.Model, 100, 20, 10));
         var call = Assert.Single(handler.Calls);
@@ -109,7 +120,64 @@ public class LlmPostProcessorTests
         Assert.Equal("fast", body.GetProperty("service_tier").GetString());
         Assert.Equal("none", body.GetProperty("reasoning").GetProperty("effort").GetString());
         Assert.False(body.GetProperty("store").GetBoolean());
+        Assert.True(body.GetProperty("stream").GetBoolean());
         Assert.Equal(LlmPostProcessor.UserMessage(raw), body.GetProperty("input").GetString());
+    }
+
+    [Fact]
+    public async Task Luna_can_use_the_same_response_without_streaming()
+    {
+        var handler = new ScriptedHandler((_, _, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(LunaResponse(), Encoding.UTF8, "application/json"),
+        }));
+        var factory = Substitute.For<IHttpClientFactory>();
+        factory.CreateClient(Arg.Any<string>()).Returns(_ => new HttpClient(handler));
+        var reply = await new LunaClient(factory, stream: false).CompleteAsync("open", "Clean", "we should ship on Tuesday", 200, default);
+
+        Assert.Equal(new CleanupReply("We should ship on Tuesday.", "end_turn", 100, 20, 10, 0), reply);
+        using var doc = JsonDocument.Parse(Assert.Single(handler.Calls).Body);
+        Assert.False(doc.RootElement.GetProperty("stream").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData("completed")]
+    [InlineData("timeout")]
+    [InlineData("cancel")]
+    public async Task Luna_reads_until_completion_or_cancellation_without_waiting_for_eof(string outcome)
+    {
+        // Each write waits for the reader to consume it. Keep the connection open after the last event.
+        var pipe = new Pipe(new PipeOptions(pauseWriterThreshold: 1, resumeWriterThreshold: 1));
+        var (p, handler, clock) = Create((_, n, _) => Task.FromResult(n == 1
+            ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(pipe.Reader.AsStream()) }
+            : Ok("We should ship on Tuesday.")), model: "gpt-6-luna", openAiKey: "open", fallbacks: ["claude-haiku-5-5"]);
+        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var task = p.ProcessAsync("um we should ship on Tuesday", Request, cancel.Token);
+        await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(Delta), cancel.Token);
+        Assert.False(task.IsCompleted);
+        if (outcome == "cancel")
+        {
+            cancel.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.Single(handler.Calls);
+        }
+        else
+        {
+            if (outcome == "timeout")
+            {
+                clock.Advance(LlmPostProcessor.PerAttemptTimeout);
+            }
+            else
+            {
+                await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(Completed(LunaResponse())), cancel.Token);
+            }
+
+            var result = await task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(outcome == "timeout" ? "claude-haiku-5-5" : "gpt-6-luna", result.Model);
+            Assert.Equal(outcome == "timeout" ? 2 : 1, handler.Calls.Count);
+        }
+
+        await pipe.Writer.CompleteAsync();
     }
 
     [Theory]
@@ -118,15 +186,26 @@ public class LlmPostProcessorTests
     [InlineData("refusal")]
     [InlineData("changed-date")]
     [InlineData("malformed")]
+    [InlineData("eof")]
+    [InlineData("response.incomplete")]
+    [InlineData("response.failed")]
+    [InlineData("response.refusal.delta")]
+    [InlineData("response.refusal.done")]
+    [InlineData("response.cancelled")]
+    [InlineData("error")]
+    [InlineData("mismatch")]
     public async Task Failed_luna_uses_haiku_with_its_own_key(string failure)
     {
         var (p, handler, _) = Create((_, n, _) => Task.FromResult(n == 2 ? Ok("We should ship on Tuesday.") : failure switch
         {
             "401" => Error(HttpStatusCode.Unauthorized, "key"),
-            "incomplete" => Luna("incomplete"),
-            "refusal" => Luna(type: "refusal"),
-            "changed-date" => Luna(text: "We should ship on Friday."),
-            _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") },
+            "incomplete" => Luna(Completed(LunaResponse("incomplete"))),
+            "refusal" => Luna(Completed(LunaResponse(type: "refusal"))),
+            "changed-date" => Luna(Completed(LunaResponse(text: "We should ship on Friday."))),
+            "malformed" => Luna("data: {\n\n" + Completed(LunaResponse())),
+            "eof" => Luna(Delta + "data: {\"type\":\"response.output_text.done\",\"text\":\"We should ship on Tuesday.\"}\n\n"),
+            "mismatch" => Luna(Completed(LunaResponse()).Replace("event: response.completed", "event: error")),
+            _ => Luna(Delta + "data: {\"type\":\"" + failure + "\"}\n\n" + Completed(LunaResponse())),
         }), model: "gpt-6-luna", openAiKey: "open", fallbacks: ["claude-haiku-5-5"]);
         var result = await p.ProcessAsync("um we should ship on Tuesday", Request, default);
         Assert.Equal("claude-haiku-5-5", result.Model);

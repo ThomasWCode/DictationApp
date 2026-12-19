@@ -128,7 +128,10 @@ build/make_icon.py, build/app.ico, build/pack.ps1
   A missing key or HTTP 401 skips only that provider. The next eligible model can still run.
   Each attempt has four seconds within an eight-second total. Exhausting the chain returns locally formatted text.
 - `LunaClient` posts to the fixed OpenAI Responses endpoint `https://api.openai.com/v1/responses`.
-  It requests `service_tier: "fast"`, `reasoning.effort: "none"` and `store: false`.
+  It requests `stream: true`, `service_tier: "fast"`, `reasoning.effort: "none"` and `store: false`.
+  Only the full response in the `response.completed` event goes through validation and token accounting.
+  Partial text never reaches the editor. A broken stream uses the existing fallback chain.
+  The four-second attempt limit includes reading the stream. Incoming events never reset the deadline.
   It accepts completed assistant messages with nonempty `output_text` and rejects incomplete responses and refusals.
   Responses includes cached reads in the input count. History subtracts them before pricing the two categories separately.
 - The configurable endpoint applies only to Anthropic Messages. Its default is `https://api.anthropic.com`.
