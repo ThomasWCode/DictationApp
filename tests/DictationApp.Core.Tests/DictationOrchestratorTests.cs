@@ -101,6 +101,13 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
 
     private Task WaitForState(DictationState state) => WaitFor(() => _orchestrator.State == state, "state " + state);
 
+    private async Task WaitForCaptureAsync()
+    {
+        // Arming acknowledges the hotkey before the microphone is opened.
+        await WaitForState(DictationState.Arming);
+        await WaitFor(() => _capture.IsRunning, "microphone started");
+    }
+
     private async Task WaitForIdleSession()
     {
         try
@@ -122,9 +129,7 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
     {
         await StartAsync();
         _hotkey.PressChord();
-        await WaitForState(DictationState.Arming);
-        // Arming acknowledges the hotkey before the microphone is opened.
-        await WaitFor(() => _capture.IsRunning, "microphone started");
+        await WaitForCaptureAsync();
         Assert.Equal(DictationState.Arming, _hub.Current.State);
 
         // Audio captured before the socket is ready must be buffered, not lost.
@@ -360,7 +365,7 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
         };
         await StartAsync();
         _hotkey.PressChord();
-        await WaitForState(DictationState.Arming);
+        await WaitForCaptureAsync();
         await WaitFor(() => _hub.Current.StartedAt is not null, "the tap's dictation published");
         var tapStartedAt = _hub.Current.StartedAt;
         _hotkey.ReleaseChord(ChordRelease.Tap);
@@ -419,7 +424,7 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
         // Nothing said after the release is recorded or uploaded, even while the connection is still being set up.
         await StartAsync();
         _hotkey.PressChord();
-        await WaitForState(DictationState.Arming);
+        await WaitForCaptureAsync();
         _capture.Emit(1);
         _hotkey.ReleaseChord();
         await WaitFor(() => !_capture.IsRunning, "microphone stopped at the release");
@@ -442,7 +447,7 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
         _capture.FrameOnStop = 9;
         await StartAsync();
         _hotkey.PressChord();
-        await WaitForState(DictationState.Arming);
+        await WaitForCaptureAsync();
         _capture.Emit(1);
         if (!releaseBeforeBegin)
         {
@@ -711,7 +716,7 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
     {
         await StartAsync();
         _hotkey.PressChord();
-        await WaitForState(DictationState.Arming);
+        await WaitForCaptureAsync();
         _capture.Emit(1);
         _transcriber.FailConnect(new System.Net.WebSockets.WebSocketException("offline"));
         await WaitFor(() => _hub.Current.StreamOffline, "offline shown");
@@ -1175,7 +1180,7 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
     {
         await StartAsync();
         _hotkey.PressChord();
-        await WaitForState(DictationState.Arming);
+        await WaitForCaptureAsync();
         for (var i = 1; i <= 20; i++)
         {
             _capture.Emit((byte)i); // 2 s said while offline
