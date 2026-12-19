@@ -6,7 +6,7 @@
         xmlns:local="clr-namespace:DictationApp.FirstRun"
         mc:Ignorable="d"
         d:DataContext="{d:DesignInstance Type=local:FirstRunViewModel}"
-        Title="Welcome to DictationApp" Width="560" Height="420" ResizeMode="NoResize"
+        Title="Welcome to DictationApp" Width="560" Height="520" ResizeMode="NoResize"
         WindowStartupLocation="CenterScreen" Style="{StaticResource AppWindow}">
   <DockPanel Margin="24">
     <DockPanel DockPanel.Dock="Bottom" Margin="0,16,0,0">
@@ -20,16 +20,18 @@
     <!-- Step 0: API key -->
     <StackPanel Visibility="{Binding IsStep0, Converter={StaticResource BoolToVisibility}}">
       <TextBlock Text="Step 1 of 3 · API keys" Style="{StaticResource Heading}" />
-      <TextBlock Style="{StaticResource Hint}" Text="AssemblyAI transcribes your voice (paid per hour of audio). Claude tidies the text (about $0.0001 a dictation); leave its key empty to insert the raw transcript instead." />
+      <TextBlock Style="{StaticResource Hint}" Text="AssemblyAI transcribes your voice. For cleanup, the default models are GPT-6 Luna Fast followed by Claude Haiku 5.5. Either cleanup key works on its own. Without either key only local formatting runs." />
       <TextBlock Text="AssemblyAI API key" FontWeight="SemiBold" Margin="0,4,0,2" />
       <DockPanel>
-        <Button DockPanel.Dock="Right" Content="Test" Command="{Binding TestKeyCommand}" Margin="8,0,0,0" />
+        <Button DockPanel.Dock="Right" Content="Test AssemblyAI" Command="{Binding TestKeyCommand}" Margin="8,0,0,0" />
         <PasswordBox x:Name="KeyBox" PasswordChanged="KeyBox_OnPasswordChanged" />
       </DockPanel>
       <TextBlock Text="{Binding KeyStatus}" Margin="0,6,0,0" TextWrapping="Wrap" />
-      <TextBlock Text="Anthropic API key (optional, from console.anthropic.com)" FontWeight="SemiBold" Margin="0,10,0,2" />
+      <TextBlock Text="OpenAI API key (optional)" FontWeight="SemiBold" Margin="0,10,0,2" />
+      <PasswordBox x:Name="OpenAiKeyBox" PasswordChanged="OpenAiKeyBox_OnPasswordChanged" />
+      <TextBlock Text="Anthropic API key (optional)" FontWeight="SemiBold" Margin="0,10,0,2" />
       <PasswordBox x:Name="AnthropicKeyBox" PasswordChanged="AnthropicKeyBox_OnPasswordChanged" />
-      <TextBlock Style="{StaticResource Hint}" Margin="0,12,0,0" Text="Keys are stored encrypted with Windows DPAPI in %LOCALAPPDATA%\ThomasWCode\DictationApp\settings.json. The ASSEMBLYAI_API_KEY and ANTHROPIC_API_KEY environment variables work too." />
+      <TextBlock Style="{StaticResource Hint}" Margin="0,12,0,0" Text="Windows DPAPI encrypts saved keys. You can also use ASSEMBLYAI_API_KEY, DICTATIONAPP_OPENAI_API_KEY and CLAUDE_DICTATIONAPP_API_KEY. Test cleanup in Settings › API." />
     </StackPanel>
 
     <!-- Step 1: microphone -->

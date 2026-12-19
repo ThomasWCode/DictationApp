@@ -192,21 +192,22 @@ public sealed class JsonSettingsStoreTests : IDisposable
         var secrets = Substitute.For<ISecretStore>();
         store.Current.Returns(new AppSettings { ApiKeyProtected = "blob" });
         secrets.Unprotect("blob").Returns(" stored ");
-        Assert.Equal("stored", new SettingsApiKeyProvider(store, secrets).GetApiKey());
+        string? process = "env-key";
+        var provider = new SettingsApiKeyProvider(store, secrets)
+        {
+            ReadEnvironment = (name, target) =>
+            {
+                Assert.Equal("ASSEMBLYAI_API_KEY", name);
+                Assert.Equal(EnvironmentVariableTarget.Process, target);
+                return process;
+            },
+        };
+        Assert.Equal("stored", provider.GetApiKey());
 
         secrets.Unprotect("blob").Returns((string?)null);
-        var previous = Environment.GetEnvironmentVariable(SettingsApiKeyProvider.EnvironmentVariable);
-        try
-        {
-            Environment.SetEnvironmentVariable(SettingsApiKeyProvider.EnvironmentVariable, "env-key");
-            Assert.Equal("env-key", new SettingsApiKeyProvider(store, secrets).GetApiKey());
-            Environment.SetEnvironmentVariable(SettingsApiKeyProvider.EnvironmentVariable, null);
-            Assert.Null(new SettingsApiKeyProvider(store, secrets).GetApiKey());
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable(SettingsApiKeyProvider.EnvironmentVariable, previous);
-        }
+        Assert.Equal("env-key", provider.GetApiKey());
+        process = null;
+        Assert.Null(provider.GetApiKey());
     }
 
     [Fact]
@@ -217,23 +218,89 @@ public sealed class JsonSettingsStoreTests : IDisposable
         store.Current.Returns(new AppSettings { ApiKeyProtected = "a", AnthropicApiKeyProtected = "g" });
         secrets.Unprotect("a").Returns("assemblyai");
         secrets.Unprotect("g").Returns("sk-ant-stored");
-        var provider = new SettingsApiKeyProvider(store, secrets);
+        string? user = "user-value";
+        string? process = "process-value";
+        var provider = new SettingsApiKeyProvider(store, secrets)
+        {
+            ReadEnvironment = (name, target) =>
+            {
+                Assert.Equal("CLAUDE_DICTATIONAPP_API_KEY", name);
+                return target == EnvironmentVariableTarget.User ? user : process;
+            },
+        };
         Assert.Equal("assemblyai", provider.GetApiKey());
         Assert.Equal("sk-ant-stored", provider.GetLlmApiKey());
 
-        var previous = Environment.GetEnvironmentVariable(SettingsApiKeyProvider.LlmEnvironmentVariable);
-        try
+        store.Current.Returns(new AppSettings());
+        Assert.Equal("user-value", provider.GetLlmApiKey());
+        user = null;
+        Assert.Equal("process-value", provider.GetLlmApiKey());
+        process = null;
+        Assert.Null(provider.GetLlmApiKey());
+    }
+
+    [Fact]
+    public void Openai_key_prefers_encrypted_settings_then_user_then_process_without_using_other_credentials()
+    {
+        var store = Substitute.For<ISettingsStore>();
+        var secrets = Substitute.For<ISecretStore>();
+        store.Current.Returns(new AppSettings { OpenAiApiKeyProtected = "encrypted", AnthropicApiKeyProtected = "other" });
+        secrets.Unprotect("encrypted").Returns(" stored ");
+        secrets.Unprotect("other").Returns("other-provider");
+        string? user = " user ";
+        string? process = "process";
+        var provider = new SettingsApiKeyProvider(store, secrets)
         {
-            store.Current.Returns(new AppSettings());
-            Environment.SetEnvironmentVariable(SettingsApiKeyProvider.LlmEnvironmentVariable, "sk-ant-env");
-            Assert.Equal("sk-ant-env", provider.GetLlmApiKey());
-            Environment.SetEnvironmentVariable(SettingsApiKeyProvider.LlmEnvironmentVariable, null);
-            Assert.Null(provider.GetLlmApiKey());
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable(SettingsApiKeyProvider.LlmEnvironmentVariable, previous);
-        }
+            ReadEnvironment = (name, target) =>
+            {
+                Assert.Equal("DICTATIONAPP_OPENAI_API_KEY", name);
+                return target == EnvironmentVariableTarget.User ? user : process;
+            },
+        };
+
+        Assert.Equal("stored", provider.GetOpenAiApiKey());
+        secrets.Unprotect("encrypted").Returns((string?)null);
+        Assert.Equal("user", provider.GetOpenAiApiKey());
+        user = null;
+        Assert.Equal("process", provider.GetOpenAiApiKey());
+        process = null;
+        Assert.Null(provider.GetOpenAiApiKey());
+        Assert.Equal("other-provider", provider.GetLlmApiKey());
+    }
+
+    [Fact]
+    public async Task Cleanup_probes_isolate_keys_endpoints_and_authentication_failures()
+    {
+        var calls = new List<(string Key, string Model, string? Endpoint)>();
+        var status = await CleanupKeyTester.TestAsync("custom", "another, gpt-6-luna, GPT-6-LUNA", "https://proxy.example",
+            "first-provider", "other-provider", (key, model, ct, endpoint) =>
+            {
+                calls.Add((key, model, endpoint));
+                return Task.FromResult<(int?, string)>((model == "custom" ? 401 : 200, key));
+            });
+        Assert.Equal(2, calls.Count);
+        Assert.Equal(("other-provider", "custom", (string?)"https://proxy.example"), calls[0]);
+        Assert.Equal(("first-provider", "gpt-6-luna", (string?)null), calls[1]);
+        Assert.Contains("key rejected", status);
+        Assert.Contains("gpt-6-luna OK", status);
+        Assert.DoesNotContain("provider", status);
+    }
+
+    [Theory]
+    [InlineData(null, "second", "claude-haiku-5-5")]
+    [InlineData("first", null, "gpt-6-luna")]
+    public async Task Cleanup_probes_work_with_either_key(string? openAi, string? anthropic, string expected)
+    {
+        var calls = new List<string>();
+        var status = await CleanupKeyTester.TestAsync("", AppSettings.DefaultFallbackModel, "", openAi, anthropic,
+            (key, model, ct, endpoint) =>
+            {
+                calls.Add(model);
+                throw new InvalidOperationException("confidential");
+            });
+        Assert.Equal(expected, Assert.Single(calls));
+        Assert.DoesNotContain("confidential", status);
+        Assert.Contains("key missing", status);
     }
 
     [Fact]
@@ -244,30 +311,30 @@ public sealed class JsonSettingsStoreTests : IDisposable
         await File.WriteAllTextAsync(path, "{ \"SchemaVersion\": 1, \"LlmModel\": \"gemini-2.5-flash-lite\", \"LlmFallbackModels\": [\"gemini-2.5-flash\"], \"HotkeyMode\": \"Hold\" }");
         var store = new JsonSettingsStore(path, NullLogger<JsonSettingsStore>.Instance);
 
-        Assert.Equal(4, store.Current.SchemaVersion);
+        Assert.Equal(5, store.Current.SchemaVersion);
         Assert.Equal(AppSettings.DefaultLlmModel, store.Current.LlmModel);
         Assert.Equal(AppSettings.DefaultLlmBaseUrl, store.Current.LlmBaseUrl);
-        Assert.Equal("claude-haiku-5-5", store.Current.LlmModel);
-        Assert.Empty(store.Current.LlmFallbackModels);
+        Assert.Equal("gpt-6-luna", store.Current.LlmModel);
+        Assert.Equal("claude-haiku-5-5", Assert.Single(store.Current.LlmFallbackModels));
         Assert.Equal(FlowBarMode.Full, store.Current.FlowBarMode);
 
         // Written back at once, so the next start does not migrate the old file again.
-        Assert.Contains("\"SchemaVersion\": 4", await File.ReadAllTextAsync(path));
+        Assert.Contains("\"SchemaVersion\": 5", await File.ReadAllTextAsync(path));
         Directory.Delete(_migrationDir, recursive: true);
     }
 
     [Fact]
-    public async Task Schema_v3_settings_move_cleanup_from_groq_to_anthropic()
+    public async Task Schema_v3_settings_move_cleanup_from_groq_to_current_models()
     {
         Directory.CreateDirectory(_migrationDir);
         var path = Path.Combine(_migrationDir, "settings.json");
         await File.WriteAllTextAsync(path, "{ \"SchemaVersion\": 3, \"GroqApiKeyProtected\": \"old\", \"LlmBaseUrl\": \"https://api.groq.com/openai/v1/\", \"LlmModel\": \"openai/gpt-oss-120b\", \"LlmFallbackModels\": [\"qwen/qwen3.8-27b\"], \"DefaultTone\": \"Formal\" }");
         var store = new JsonSettingsStore(path, NullLogger<JsonSettingsStore>.Instance);
 
-        Assert.Equal(4, store.Current.SchemaVersion);
+        Assert.Equal(5, store.Current.SchemaVersion);
         Assert.Equal("https://api.anthropic.com", store.Current.LlmBaseUrl);
-        Assert.Equal("claude-haiku-5-5", store.Current.LlmModel);
-        Assert.Empty(store.Current.LlmFallbackModels);
+        Assert.Equal("gpt-6-luna", store.Current.LlmModel);
+        Assert.Equal("claude-haiku-5-5", Assert.Single(store.Current.LlmFallbackModels));
         Assert.False(store.Current.HasAnthropicKey);
         Assert.Equal(Tone.Formal, store.Current.DefaultTone);
         Assert.DoesNotContain("groq", await File.ReadAllTextAsync(path), StringComparison.OrdinalIgnoreCase);
@@ -289,7 +356,7 @@ public sealed class JsonSettingsStoreTests : IDisposable
     }
 
     [Fact]
-    public async Task Schema_v4_settings_are_not_migrated_again()
+    public async Task Schema_v4_custom_primary_keeps_its_empty_fallback_list()
     {
         Directory.CreateDirectory(_migrationDir);
         var path = Path.Combine(_migrationDir, "settings.json");
@@ -297,8 +364,59 @@ public sealed class JsonSettingsStoreTests : IDisposable
         var store = new JsonSettingsStore(path, NullLogger<JsonSettingsStore>.Instance);
 
         Assert.Equal("claude-sonnet-5-5", store.Current.LlmModel);
+        Assert.Empty(store.Current.LlmFallbackModels);
         Assert.Equal(FlowBarMode.Minimal, store.Current.FlowBarMode);
         Directory.Delete(_migrationDir, recursive: true);
+    }
+
+    [Fact]
+    public async Task Schema_v4_default_changes_once_and_preserves_protected_keys()
+    {
+        Directory.CreateDirectory(_dir);
+        var path = Path.Combine(_dir, "settings.json");
+        await File.WriteAllTextAsync(path, """
+            { "SchemaVersion": 4, "LlmModel": "claude-haiku-5-5", "LlmFallbackModels": [],
+              "AnthropicApiKeyProtected": "protected" }
+            """);
+        var store = new JsonSettingsStore(path, NullLogger<JsonSettingsStore>.Instance);
+        Assert.Equal(5, store.Current.SchemaVersion);
+        Assert.Equal("gpt-6-luna", store.Current.LlmModel);
+        Assert.Equal("claude-haiku-5-5", Assert.Single(store.Current.LlmFallbackModels));
+        Assert.Equal("protected", store.Current.AnthropicApiKeyProtected);
+        Assert.False(store.Current.HasOpenAiKey);
+        await store.UpdateAsync(s =>
+        {
+            s.OpenAiApiKeyProtected = "second-protected";
+            s.LlmModel = AppSettings.DefaultFallbackModel;
+            s.LlmFallbackModels = [];
+        });
+
+        var reloaded = new JsonSettingsStore(path, NullLogger<JsonSettingsStore>.Instance);
+        Assert.Equal("claude-haiku-5-5", reloaded.Current.LlmModel);
+        Assert.Empty(reloaded.Current.LlmFallbackModels);
+        Assert.Equal("second-protected", reloaded.Current.OpenAiApiKeyProtected);
+    }
+
+    [Theory]
+    [InlineData("https://proxy.example", "")]
+    [InlineData("https://api.anthropic.com", "custom")]
+    public async Task Schema_v4_custom_endpoint_or_fallback_preserves_the_chain(string endpoint, string fallback)
+    {
+        Directory.CreateDirectory(_dir);
+        var path = Path.Combine(_dir, "settings.json");
+        var draft = new AppSettings
+        {
+            SchemaVersion = 4,
+            LlmBaseUrl = endpoint,
+            LlmModel = "claude-haiku-5-5",
+            LlmFallbackModels = fallback.Length == 0 ? [] : [fallback],
+        };
+        await new JsonSettingsStore(path, NullLogger<JsonSettingsStore>.Instance).SaveAsync(draft);
+        var store = new JsonSettingsStore(path, NullLogger<JsonSettingsStore>.Instance);
+        Assert.Equal(5, store.Current.SchemaVersion);
+        Assert.Equal(draft.LlmModel, store.Current.LlmModel);
+        Assert.Equal(draft.LlmFallbackModels, store.Current.LlmFallbackModels);
+        Assert.Equal(endpoint, store.Current.LlmBaseUrl);
     }
 
     [Fact]
@@ -321,7 +439,7 @@ public sealed class JsonSettingsStoreTests : IDisposable
             """);
         var store = new JsonSettingsStore(path, NullLogger<JsonSettingsStore>.Instance);
 
-        Assert.Equal(4, store.Current.SchemaVersion);
+        Assert.Equal(5, store.Current.SchemaVersion);
         Assert.Equal(["WINWORD", "slack", "Code", "notepad"], store.Current.AppRules.Select(r => r.ProcessGlob));
         Assert.Equal(Tone.Formal, store.Current.AppRules[^1].Tone);
         Directory.Delete(_migrationDir, recursive: true);

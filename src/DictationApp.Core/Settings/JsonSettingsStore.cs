@@ -113,9 +113,7 @@ public sealed class JsonSettingsStore : ISettingsStore
     }
 
     /// <summary>
-    /// Schema 1 files carried AssemblyAI LLM Gateway model IDs and a boolean <c>ShowFlowBar</c>; cleanup now
-    /// runs on Groq and the overlay has three modes. Legacy members no longer exist on <see cref="AppSettings"/>,
-    /// so they are read from the raw JSON before the typed object is trusted.
+    /// Older files used different model defaults. Check the original fields before applying new defaults.
     /// </summary>
     private AppSettings Migrate(AppSettings settings, JsonElement raw)
     {
@@ -151,12 +149,35 @@ public sealed class JsonSettingsStore : ISettingsStore
         // they are replaced by the defaults; the Groq key goes with its member.
         if (settings.SchemaVersion < 4)
         {
-            var d = new AppSettings();
-            settings.LlmBaseUrl = d.LlmBaseUrl;
-            settings.LlmModel = d.LlmModel;
-            settings.LlmFallbackModels = d.LlmFallbackModels;
+            settings.LlmBaseUrl = AppSettings.DefaultLlmBaseUrl;
+            settings.LlmModel = AppSettings.DefaultFallbackModel;
+            settings.LlmFallbackModels = [];
             settings.SchemaVersion = 4;
             _logger.LogInformation("Migrated settings to schema v4: cleanup endpoint and models reset for Anthropic");
+        }
+
+        if (settings.SchemaVersion == 4)
+        {
+            // Restore the v4 defaults for omitted fields before checking for a custom model, proxy or fallback.
+            if (!raw.TryGetProperty(nameof(AppSettings.LlmModel), out _))
+            {
+                settings.LlmModel = AppSettings.DefaultFallbackModel;
+            }
+
+            if (!raw.TryGetProperty(nameof(AppSettings.LlmFallbackModels), out _))
+            {
+                settings.LlmFallbackModels = [];
+            }
+
+            if (settings.LlmModel == AppSettings.DefaultFallbackModel && settings.LlmFallbackModels.Count == 0 &&
+                settings.LlmBaseUrl == AppSettings.DefaultLlmBaseUrl)
+            {
+                settings.LlmModel = AppSettings.DefaultLlmModel;
+                settings.LlmFallbackModels = [AppSettings.DefaultFallbackModel];
+            }
+
+            settings.SchemaVersion = 5;
+            _logger.LogInformation("Migrated settings to schema v5");
         }
 
         return settings;

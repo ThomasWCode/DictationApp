@@ -3,7 +3,7 @@ namespace DictationApp.Core.History;
 /// <summary>
 /// Best-effort USD estimate shown in History. AssemblyAI bills streaming for the time the session is open (not the
 /// audio length), so callers pass the session duration from the Termination summary when there is one. Cleanup is
-/// billed per token at Anthropic's list prices (prompts under 100K tokens; USD per million tokens).
+/// billed per token at the requested service tier's short-context price.
 /// Unknown LLM models estimate as zero; an unknown speech model at the Universal-3.5 Pro rate.
 /// </summary>
 public static class CostEstimator
@@ -19,6 +19,7 @@ public static class CostEstimator
     // (input, output) USD per 1M tokens.
     private static readonly Dictionary<string, (decimal In, decimal Out)> LlmPerMillion = new(StringComparer.OrdinalIgnoreCase)
     {
+        ["gpt-6-luna"] = (0.20m, 1m),
         ["claude-haiku-5-5"] = (0.10m, 0.50m),
         ["claude-sonnet-5-5"] = (2m, 10m),
         ["claude-opus-5-5"] = (4m, 20m),

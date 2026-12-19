@@ -20,6 +20,8 @@ public partial class FirstRunWindow : Window
 
     private void KeyBox_OnPasswordChanged(object sender, RoutedEventArgs e) => _viewModel.ApiKey = KeyBox.Password;
 
+    private void OpenAiKeyBox_OnPasswordChanged(object sender, RoutedEventArgs e) => _viewModel.OpenAiApiKey = OpenAiKeyBox.Password;
+
     private void AnthropicKeyBox_OnPasswordChanged(object sender, RoutedEventArgs e) => _viewModel.AnthropicApiKey = AnthropicKeyBox.Password;
 
     private async void Skip_OnClick(object sender, RoutedEventArgs e)

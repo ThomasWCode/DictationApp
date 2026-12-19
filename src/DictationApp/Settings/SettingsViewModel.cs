@@ -21,6 +21,7 @@ public sealed partial class SettingsViewModel : ObservableObject
 {
     private readonly ISettingsStore _store;
     private readonly ISecretStore _secrets;
+    private readonly IApiKeyProvider _keys;
     private readonly IHttpClientFactory _http;
     private readonly IAudioCaptureFactory _captures;
     private readonly HistoryMaintenance _maintenance;
@@ -44,6 +45,8 @@ public sealed partial class SettingsViewModel : ObservableObject
     // API
     [ObservableProperty] private string _apiKey = string.Empty;
     [ObservableProperty] private bool _hasStoredKey;
+    [ObservableProperty] private string _openAiApiKey = string.Empty;
+    [ObservableProperty] private bool _hasOpenAiKey;
     [ObservableProperty] private string _anthropicApiKey = string.Empty;
     [ObservableProperty] private bool _hasAnthropicKey;
     [ObservableProperty] private string _speechModel = AppSettings.SpeechModelPro;
@@ -93,6 +96,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     public SettingsViewModel(
         ISettingsStore store,
         ISecretStore secrets,
+        IApiKeyProvider keys,
         IHttpClientFactory http,
         IAudioCaptureFactory captures,
         HistoryMaintenance maintenance,
@@ -106,6 +110,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         _llm = llm;
         _store = store;
         _secrets = secrets;
+        _keys = keys;
         _http = http;
         _captures = captures;
         _maintenance = maintenance;
@@ -150,6 +155,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         MaxDictationMinutes = s.MaxDictationMinutes;
         LanguageCodes = s.LanguageCodes ?? string.Empty;
         HasStoredKey = Decrypts(s.ApiKeyProtected);
+        HasOpenAiKey = Decrypts(s.OpenAiApiKeyProtected);
         HasAnthropicKey = Decrypts(s.AnthropicApiKeyProtected);
         SpeechModel = s.SpeechModel;
         LlmBaseUrl = s.LlmBaseUrl;
@@ -252,6 +258,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         HotkeyError = string.Empty;
         StopMicTest();
         var key = ApiKey.Trim();
+        var openAiKey = OpenAiApiKey.Trim();
         var anthropicKey = AnthropicApiKey.Trim();
         var gitHubToken = GitHubToken.Trim();
 
@@ -275,6 +282,11 @@ public sealed partial class SettingsViewModel : ObservableObject
                 if (key.Length > 0)
                 {
                     s.ApiKeyProtected = _secrets.Protect(key);
+                }
+
+                if (openAiKey.Length > 0)
+                {
+                    s.OpenAiApiKeyProtected = _secrets.Protect(openAiKey);
                 }
 
                 if (anthropicKey.Length > 0)
@@ -308,9 +320,11 @@ public sealed partial class SettingsViewModel : ObservableObject
             }
 
             ApiKey = string.Empty;
+            OpenAiApiKey = string.Empty;
             AnthropicApiKey = string.Empty;
             GitHubToken = string.Empty;
             HasStoredKey = Decrypts(_store.Current.ApiKeyProtected);
+            HasOpenAiKey = Decrypts(_store.Current.OpenAiApiKeyProtected);
             HasAnthropicKey = Decrypts(_store.Current.AnthropicApiKeyProtected);
             HasGitHubToken = Decrypts(_store.Current.GitHubTokenProtected);
             RequestClose?.Invoke();
@@ -332,29 +346,10 @@ public sealed partial class SettingsViewModel : ObservableObject
     [RelayCommand]
     private async Task TestKeyAsync()
     {
-        var key = ApiKey.Trim();
-        if (key.Length == 0 && HasStoredKey)
-        {
-            key = _secrets.Unprotect(_store.Current.ApiKeyProtected!) ?? string.Empty;
-        }
-
-        if (key.Length == 0)
-        {
-            key = Environment.GetEnvironmentVariable(SettingsApiKeyProvider.EnvironmentVariable)?.Trim() ?? string.Empty;
-        }
-
-        var anthropicKey = AnthropicApiKey.Trim();
-        if (anthropicKey.Length == 0 && HasAnthropicKey)
-        {
-            anthropicKey = _secrets.Unprotect(_store.Current.AnthropicApiKeyProtected!) ?? string.Empty;
-        }
-
-        if (anthropicKey.Length == 0)
-        {
-            anthropicKey = Environment.GetEnvironmentVariable(SettingsApiKeyProvider.LlmEnvironmentVariable)?.Trim() ?? string.Empty;
-        }
-
-        if (key.Length == 0 && anthropicKey.Length == 0)
+        var key = string.IsNullOrWhiteSpace(ApiKey) ? _keys.GetApiKey() : ApiKey.Trim();
+        var openAiKey = string.IsNullOrWhiteSpace(OpenAiApiKey) ? _keys.GetOpenAiApiKey() : OpenAiApiKey.Trim();
+        var anthropicKey = string.IsNullOrWhiteSpace(AnthropicApiKey) ? _keys.GetLlmApiKey() : AnthropicApiKey.Trim();
+        if (string.IsNullOrEmpty(key) && string.IsNullOrEmpty(openAiKey) && string.IsNullOrEmpty(anthropicKey))
         {
             TestKeyStatus = "Enter at least one key first.";
             return;
@@ -362,58 +357,11 @@ public sealed partial class SettingsViewModel : ObservableObject
 
         TestingKey = true;
         TestKeyStatus = "Testing…";
-        var parts = new List<string>();
         try
         {
-            using var client = _http.CreateClient();
-            client.Timeout = TimeSpan.FromSeconds(15);
-
-            // 1. AssemblyAI streaming: a short-lived token proves the key is valid for transcription.
-            if (key.Length == 0)
-            {
-                parts.Add("AssemblyAI: no key (transcription will not work).");
-            }
-            else
-            {
-                using var tokenReq = new HttpRequestMessage(HttpMethod.Get, "https://streaming.assemblyai.com/v3/token?expires_in_seconds=60");
-                tokenReq.Headers.Authorization = new AuthenticationHeaderValue(key);
-                using var tokenResp = await client.SendAsync(tokenReq);
-                parts.Add(tokenResp.IsSuccessStatusCode ? "AssemblyAI: OK." : $"AssemblyAI: rejected (HTTP {(int)tokenResp.StatusCode}).");
-            }
-
-            // 2. Anthropic: a tiny message to every model of the chain proves the key and each model together, so a
-            // fallback that would fail (retired, not allowed for the key) is found now rather than mid-dictation. The saved
-            // cleanup endpoint is used as typed, saved or not.
-            if (anthropicKey.Length == 0)
-            {
-                parts.Add("Anthropic: no key (only local formatting is available).");
-            }
-            else
-            {
-                var primary = string.IsNullOrWhiteSpace(LlmModel) ? AppSettings.DefaultLlmModel : LlmModel.Trim();
-                var chain = new[] { primary }
-                    .Concat(LlmFallbackModels.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .ToList();
-                var results = new List<string>();
-                foreach (var model in chain)
-                {
-                    var (status, text) = await _llm.ProbeAsync(anthropicKey, model, CancellationToken.None, LlmBaseUrl);
-                    results.Add(status == 200 ? $"{model} OK" : $"{model}: {text}");
-                    if (status == 401)
-                    {
-                        break; // the key itself is rejected: every other model would say the same
-                    }
-                }
-
-                parts.Add("Anthropic: " + string.Join("; ", results) + ".");
-            }
-
-            TestKeyStatus = string.Join(" ", parts);
-        }
-        catch (Exception ex)
-        {
-            TestKeyStatus = string.Join(" ", parts) + " Test failed: " + ex.Message;
+            var transcription = TestTranscriptionKeyAsync(key);
+            var cleanup = CleanupKeyTester.TestAsync(LlmModel, LlmFallbackModels, LlmBaseUrl, openAiKey, anthropicKey, _llm.ProbeAsync);
+            TestKeyStatus = string.Join(" ", await Task.WhenAll(transcription, cleanup));
         }
         finally
         {
@@ -421,7 +369,27 @@ public sealed partial class SettingsViewModel : ObservableObject
         }
     }
 
-    private static string Truncate(string s, int max) => s.Length <= max ? s : s[..max] + "…";
+    private async Task<string> TestTranscriptionKeyAsync(string? key)
+    {
+        if (string.IsNullOrWhiteSpace(key))
+        {
+            return "AssemblyAI key missing. Transcription is unavailable.";
+        }
+
+        try
+        {
+            using var client = _http.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(15);
+            using var tokenReq = new HttpRequestMessage(HttpMethod.Get, "https://streaming.assemblyai.com/v3/token?expires_in_seconds=60");
+            tokenReq.Headers.Authorization = new AuthenticationHeaderValue(key);
+            using var tokenResp = await client.SendAsync(tokenReq);
+            return tokenResp.IsSuccessStatusCode ? "AssemblyAI OK." : $"AssemblyAI rejected the request (HTTP {(int)tokenResp.StatusCode}).";
+        }
+        catch (Exception)
+        {
+            return "AssemblyAI test failed. Check the key and connection.";
+        }
+    }
 
     [RelayCommand]
     private void UseDefaultChord() => HotkeyText = HotkeyChord.Default.ToString();

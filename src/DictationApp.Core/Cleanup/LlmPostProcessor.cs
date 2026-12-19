@@ -13,12 +13,8 @@ using Microsoft.Extensions.Logging;
 namespace DictationApp.Core.Cleanup;
 
 /// <summary>
-/// Anthropic Messages call (Claude Haiku 5.5 by default) through the official SDK, with a per-model fallback chain.
-/// Budget: 4 s per attempt, 8 s total. Rate limits (429), overload (529), a model the key may not use (403), unknown
-/// models and other failures move to the next model; only a rejected key (401) ends the chain. An answer the model did
-/// not finish (stop reason other than "end_turn", for example "max_tokens" or "refusal") is never used: the next model is
-/// tried. Any total failure returns the normalised raw transcript so the user always gets their words. Thinking is turned
-/// off and effort set low, otherwise the model spends the budget thinking about a transcript it only tidies.
+/// Luna Fast and Anthropic Messages share validation and a 4 s per-model, 8 s total budget.
+/// A missing or rejected key skips only that provider. Total failure returns locally formatted words.
 /// <para>
 /// The transcript goes in <c>&lt;transcript&gt;</c> tags, never as a bare request: a dictated prompt for another AI
 /// ("give me a list of...") sent bare reads as a request to this model, which then answered or refused it ("Sorry, I
@@ -42,6 +38,7 @@ public sealed class LlmPostProcessor : ITextPostProcessor
     private readonly ISettingsStore _settings;
     private readonly ILogger<LlmPostProcessor> _logger;
     private readonly TimeProvider _time;
+    private readonly LunaClient _luna;
 
     public LlmPostProcessor(
         IHttpClientFactory httpClientFactory,
@@ -51,6 +48,7 @@ public sealed class LlmPostProcessor : ITextPostProcessor
         TimeProvider? time = null)
     {
         _httpClientFactory = httpClientFactory;
+        _luna = new LunaClient(httpClientFactory);
         _keys = keys;
         _settings = settings;
         _logger = logger;
@@ -134,12 +132,6 @@ public sealed class LlmPostProcessor : ITextPostProcessor
     public async Task<PostProcessResult> ProcessAsync(string rawTranscript, PostProcessRequest request, CancellationToken ct)
     {
         var fallback = WritingRules.Format(rawTranscript, request);
-        var key = _keys.GetLlmApiKey();
-        if (string.IsNullOrEmpty(key))
-        {
-            return new PostProcessResult(fallback, false, null, "no-llm-key");
-        }
-
         var models = ModelChain(request.ModelOverride);
         if (models.Count == 0)
         {
@@ -161,7 +153,7 @@ public sealed class LlmPostProcessor : ITextPostProcessor
         var attempts = new List<string>(); // one reason per failed attempt: the trail kept when every model fails
         string? configurationProblem = null;
         var sw = Stopwatch.StartNew();
-        var client = CreateClient(key, PerAttemptTimeout);
+        var rejectedAnthropic = false;
 
         foreach (var model in models)
         {
@@ -170,19 +162,28 @@ public sealed class LlmPostProcessor : ITextPostProcessor
                 break;
             }
 
+            var luna = AppSettings.IsOpenAiModel(model);
+            var key = luna ? _keys.GetOpenAiApiKey() : rejectedAnthropic ? null : _keys.GetLlmApiKey();
+            if (string.IsNullOrWhiteSpace(key))
+            {
+                continue;
+            }
+
             using var attempt = CancellationTokenSource.CreateLinkedTokenSource(total.Token);
             using var attemptTimer = CancelAfter(attempt, PerAttemptTimeout);
             try
             {
-                var message = await client.Messages.Create(Params(model, systemPrompt, input), attempt.Token).ConfigureAwait(false);
-                var content = string.Concat(message.Content.Select(b => b.Value).OfType<TextBlock>().Select(t => t.Text));
-                var stop = StopReasonOf(message);
+                var reply = luna
+                    ? await _luna.CompleteAsync(key, systemPrompt, UserMessage(input), MaxTokensFor(input), attempt.Token).ConfigureAwait(false)
+                    : await ClaudeAsync(key, model, systemPrompt, input, attempt.Token).ConfigureAwait(false);
+                var content = reply.Content;
+                var stop = reply.Stop;
                 if (stop is not null && !string.Equals(stop, "end_turn", StringComparison.Ordinal))
                 {
                     // Cut off ("max_tokens"), refused ("refusal") or otherwise unfinished: the text may be missing its end or
                     // not be the user's words, which the length check cannot tell, so it is never inserted. Size only in the log.
                     attempts.Add($"{model}:incomplete-{stop}");
-                    _logger.LogWarning("LLM output from {Model} not finished ({Stop}, {Output} output tokens, {Chars} chars); trying the next model", model, stop, message.Usage.OutputTokens, content.Length);
+                    _logger.LogWarning("LLM output from {Model} not finished ({Stop}, {Output} output tokens, {Chars} chars); trying the next model", model, stop, reply.Output, content.Length);
                     continue;
                 }
 
@@ -201,22 +202,27 @@ public sealed class LlmPostProcessor : ITextPostProcessor
                     continue;
                 }
 
-                var cacheRead = (int)(message.Usage.CacheReadInputTokens ?? 0);
-                var cacheWrite = (int)(message.Usage.CacheCreationInputTokens ?? 0);
                 Volatile.Write(ref _lastCallTicks, _time.GetTimestamp());
-                _logger.LogInformation("LLM cleanup via {Model} in {Elapsed} ms (level={Level}, tone={Tone}, pauses={Pauses}, stop={Stop}, tokens={Prompt}+{Completion}, cache read {Read} write {Write})", model, sw.ElapsedMilliseconds, request.Level, request.Tone, pauseMarkers, stop ?? "none", message.Usage.InputTokens, message.Usage.OutputTokens, cacheRead, cacheWrite);
+                _logger.LogInformation("LLM cleanup via {Model} in {Elapsed} ms (level={Level}, tone={Tone}, pauses={Pauses}, stop={Stop}, tokens={Prompt}+{Completion}, cache read {Read} write {Write})", model, sw.ElapsedMilliseconds, request.Level, request.Tone, pauseMarkers, stop ?? "none", reply.Input, reply.Output, reply.Read, reply.Write);
                 var text = WritingRules.Finish(fallback, validation.Text, request);
-                return new PostProcessResult(text, true, model, null, (int)message.Usage.InputTokens, (int)message.Usage.OutputTokens, configurationProblem, cacheRead, cacheWrite);
+                return new PostProcessResult(text, true, model, null, reply.Input, reply.Output, configurationProblem, reply.Read, reply.Write);
+            }
+            catch (HttpRequestException ex) when (luna && ex.StatusCode is not null)
+            {
+                var status = ex.StatusCode.Value;
+                attempts.Add($"{model}:http-{(int)status}");
+                configurationProblem ??= ConfigurationProblemFor(model, status, null);
+                _logger.LogWarning("LLM {Model} returned {Status}", model, (int)status);
             }
             catch (AnthropicApiException ex)
             {
                 var status = ex.StatusCode;
                 attempts.Add($"{model}:http-{(int)status}");
-                _logger.LogWarning("LLM {Model} returned {Status}: {Body}", model, (int)status, Truncate(ex.ResponseBody, 300));
+                _logger.LogWarning("LLM {Model} returned {Status}", model, (int)status);
                 configurationProblem ??= ConfigurationProblemFor(model, status, ex.ResponseBody);
                 if (status is HttpStatusCode.Unauthorized)
                 {
-                    break; // the key itself is rejected: every other model would refuse it too
+                    rejectedAnthropic = true;
                 }
 
                 // 403 model not allowed for this key, 429 rate limit, 404 unknown model, 5xx and 529 overload: next model
@@ -235,18 +241,18 @@ public sealed class LlmPostProcessor : ITextPostProcessor
             {
                 var name = ex is AnthropicIOException { InnerException: { } inner } ? inner.GetType().Name : ex.GetType().Name;
                 attempts.Add($"{model}:{name}");
-                _logger.LogWarning(ex, "LLM {Model} failed", model);
+                _logger.LogWarning("LLM {Model} failed ({Reason})", model, name);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 // Anything else the SDK throws: the user still gets their words (on Android a class missing after
                 // shrinking surfaced this way).
                 attempts.Add($"{model}:{ex.GetType().Name}");
-                _logger.LogWarning(ex, "LLM {Model} failed unexpectedly", model);
+                _logger.LogWarning("LLM {Model} failed unexpectedly ({Reason})", model, ex.GetType().Name);
             }
         }
 
-        return new PostProcessResult(fallback, false, null, attempts.Count == 0 ? "unknown" : string.Join("; ", attempts), ConfigurationProblem: configurationProblem);
+        return new PostProcessResult(fallback, false, null, attempts.Count == 0 ? "no-llm-key" : string.Join("; ", attempts), ConfigurationProblem: configurationProblem);
     }
 
     /// <summary>
@@ -261,6 +267,12 @@ public sealed class LlmPostProcessor : ITextPostProcessor
         timeout.CancelAfter(ProbeTimeout);
         try
         {
+            if (AppSettings.IsOpenAiModel(model))
+            {
+                await _luna.CompleteAsync(key, "Reply OK", "OK", 16, timeout.Token).ConfigureAwait(false);
+                return (200, "OK");
+            }
+
             var p = new MessageCreateParams
             {
                 Model = model,
@@ -272,6 +284,10 @@ public sealed class LlmPostProcessor : ITextPostProcessor
             await CreateClient(key, ProbeTimeout, endpoint).Messages.Create(p, timeout.Token).ConfigureAwait(false);
             return (200, "OK");
         }
+        catch (HttpRequestException ex) when (ex.StatusCode is { } status)
+        {
+            return ((int)status, status == HttpStatusCode.Unauthorized ? "key rejected" : $"HTTP {(int)status}");
+        }
         catch (AnthropicApiException ex)
         {
             return ((int)ex.StatusCode, (int)ex.StatusCode switch
@@ -281,30 +297,31 @@ public sealed class LlmPostProcessor : ITextPostProcessor
                 404 => "model not found or retired; pick another",
                 429 => "rate limited; try again later",
                 529 => "Anthropic is overloaded; try again later",
-                _ => $"HTTP {(int)ex.StatusCode} {Truncate(ex.ResponseBody, 100)}",
+                _ => $"HTTP {(int)ex.StatusCode}",
             });
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             return (null, "timed out");
         }
-        catch (Exception ex) when (ex is AnthropicIOException or HttpRequestException or AnthropicInvalidDataException)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return (null, ex.Message);
+            return (null, "request failed");
         }
     }
 
-    /// <summary>
-    /// Makes the connection to the API ready while the user speaks: a token count (free, no model run) on the client the
-    /// cleanup will use, so the call after the release finds the TLS connection open. Skipped when a call went out in
-    /// the last <see cref="WarmWindow"/> (the connection is still pooled) or without a key; failures are ignored.
-    /// </summary>
+    /// <summary>Warm the first available provider without generating text or sharing a transcript.</summary>
     public async Task WarmUpAsync(CancellationToken ct)
     {
-        var key = _keys.GetLlmApiKey();
-        var models = ModelChain(null);
         var last = Volatile.Read(ref _lastCallTicks);
-        if (string.IsNullOrEmpty(key) || models.Count == 0 || (last != 0 && _time.GetElapsedTime(last) < WarmWindow))
+        if (last != 0 && _time.GetElapsedTime(last) < WarmWindow)
+        {
+            return;
+        }
+
+        var model = ModelChain(null).FirstOrDefault(m => !string.IsNullOrWhiteSpace(
+            AppSettings.IsOpenAiModel(m) ? _keys.GetOpenAiApiKey() : _keys.GetLlmApiKey()));
+        if (model is null)
         {
             return;
         }
@@ -314,13 +331,19 @@ public sealed class LlmPostProcessor : ITextPostProcessor
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(ProbeTimeout);
-            await CreateClient(key, ProbeTimeout).Messages.CountTokens(
-                new MessageCountTokensParams { Model = models[0], Messages = [new UserMessageParam { Content = "warm up" }] },
+            if (AppSettings.IsOpenAiModel(model))
+            {
+                await _luna.WarmUpAsync(_keys.GetOpenAiApiKey()!, timeout.Token).ConfigureAwait(false);
+                return;
+            }
+
+            await CreateClient(_keys.GetLlmApiKey()!, ProbeTimeout).Messages.CountTokens(
+                new MessageCountTokensParams { Model = model, Messages = [new UserMessageParam { Content = "warm up" }] },
                 timeout.Token).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            _logger.LogDebug(ex, "Warming the cleanup connection failed");
+            _logger.LogDebug("Warming the cleanup connection failed ({Reason})", ex.GetType().Name);
         }
     }
 
@@ -331,6 +354,8 @@ public sealed class LlmPostProcessor : ITextPostProcessor
     /// </summary>
     public static string? ConfigurationProblemFor(string model, HttpStatusCode status, string? body) => (int)status switch
     {
+        401 when AppSettings.IsOpenAiModel(model) => "The OpenAI key was rejected. Check it in Settings › API.",
+        403 when AppSettings.IsOpenAiModel(model) => "The OpenAI key cannot access Luna Fast. Check it in Settings › API.",
         401 => "The Anthropic key was rejected. Check it in Settings › API.",
         403 => $"The Anthropic key may not use {model}. Check the key's workspace in the Claude Console or pick another model in Settings › API.",
         404 => $"{model} is not available (unknown or retired). Pick another model in Settings › API.",
@@ -374,7 +399,14 @@ public sealed class LlmPostProcessor : ITextPostProcessor
     private static string? StopReasonOf(Message message) =>
         message.RawData.TryGetValue("stop_reason", out var raw) && raw.ValueKind == JsonValueKind.String ? raw.GetString() : null;
 
-    private static string Truncate(string? s, int max) => s is null ? string.Empty : s.Length <= max ? s : s[..max] + "…";
+    private async Task<CleanupReply> ClaudeAsync(string key, string model, string prompt, string input, CancellationToken ct)
+    {
+        var client = CreateClient(key, PerAttemptTimeout);
+        var message = await client.Messages.Create(Params(model, prompt, input), ct).ConfigureAwait(false);
+        var content = string.Concat(message.Content.Select(b => b.Value).OfType<TextBlock>().Select(t => t.Text));
+        return new CleanupReply(content, StopReasonOf(message), (int)message.Usage.InputTokens, (int)message.Usage.OutputTokens,
+            (int)(message.Usage.CacheReadInputTokens ?? 0), (int)(message.Usage.CacheCreationInputTokens ?? 0));
+    }
 
     /// <summary>TimeProvider-aware CancelAfter so tests can drive timeouts with a fake clock.</summary>
     private ITimer CancelAfter(CancellationTokenSource cts, TimeSpan after) =>

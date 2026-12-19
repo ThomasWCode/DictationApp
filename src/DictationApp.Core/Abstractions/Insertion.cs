@@ -105,6 +105,9 @@ public interface IApiKeyProvider
     /// <summary>AssemblyAI key for streaming transcription.</summary>
     string? GetApiKey();
 
-    /// <summary>Anthropic key for cleanup and tone. Null when cleanup is unavailable.</summary>
+    /// <summary>Anthropic key for cleanup and tone.</summary>
     string? GetLlmApiKey();
+
+    /// <summary>OpenAI key for cleanup and tone. Optional for providers that only support Anthropic.</summary>
+    string? GetOpenAiApiKey() => null;
 }

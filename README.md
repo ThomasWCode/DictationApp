@@ -4,14 +4,14 @@ Hold-to-talk dictation for Windows in the style of Wispr Flow, built on Assembly
 release: cleaned-up text lands in whatever text box has focus. If nothing editable has focus the text goes to the
 clipboard with a toast. Native .NET 8 + WPF, tray-resident, ~60 MB idle.
 
-## Dictation in 0.7.0
+## Dictation in 0.8.0
 
 - **Record again** once the microphone stops. The previous dictation can finish processing while you speak.
   The app delivers the results in order.
 - **Speech recognition** uses AssemblyAI Universal-3.5 Pro by default. Settings › API also offers the real-time
   agent with automatic or manual turns. Double-tap the chord for hands-free recording.
-- **Cleanup** can format simple replies locally. Longer edits use Claude by default. Local formatting still works
-  when remote cleanup fails. Press Tab just before releasing the chord to shorten a dictation.
+- **Cleanup** can format simple replies locally. Remote edits default to GPT-6 Luna Fast, then Claude Haiku 5.5.
+  Local formatting still works if neither is available. Press Tab just before releasing the chord to shorten a dictation.
 - **App rules** control tone, cleanup, paste mode, abbreviations and corrections per process or website.
   Preview a sample locally. Use the Flow bar chips or arrow keys to change tone and cleanup while recording.
 - **History** lets you search, play recordings, retry failed dictations or undo an AI edit.
@@ -35,9 +35,27 @@ token (the GitHub token in Settings › General is only for a private fork). The
 SmartScreen may show "More info → Run anyway" the first time.
 
 To move to another PC, quit the app and copy `%LOCALAPPDATA%\ThomasWCode\DictationApp`. Keep the same Windows user
-folder path (otherwise History's recordings no longer match their records and are swept a day later), enter the
-API keys again (they are encrypted for this Windows user; setting `ASSEMBLYAI_API_KEY` and `ANTHROPIC_API_KEY` also
-works) and pick the microphone again.
+folder path (otherwise History's recordings no longer match their records and are swept a day later).
+Enter your keys again and pick the microphone again.
+
+## API keys
+
+Enter keys in the first-run wizard or Settings › API. Windows DPAPI protects saved keys for your Windows account.
+Saved keys take priority over environment variables.
+
+| Service | Purpose | Environment variable |
+|---|---|---|
+| AssemblyAI | Required for transcription | `ASSEMBLYAI_API_KEY` |
+| OpenAI | Optional, GPT-6 Luna Fast (`gpt-6-luna`) | `DICTATIONAPP_OPENAI_API_KEY` |
+| Anthropic | Optional, Claude Haiku 5.5 (`claude-haiku-5-5`) | `CLAUDE_DICTATIONAPP_API_KEY` |
+
+Either cleanup key works alone with the default models. With both keys, a fallback can send the transcript
+to both providers. Without either key, only local commands and formatting run after transcription.
+See [privacy and cost](docs/features.md#privacy-and-cost).
+
+On upgrade, the standard Haiku-only configuration adopts the new model order. Custom endpoints and model lists stay in place.
+If you supplied the Anthropic key through the environment, set `CLAUDE_DICTATIONAPP_API_KEY` in your Windows user variables.
+The app checks user variables before process variables for cleanup keys. AssemblyAI uses the process environment.
 
 ## Build and run
 
@@ -49,8 +67,8 @@ dotnet test
 dotnet run --project src/DictationApp
 ```
 
-First run opens a wizard for the API key, microphone and hotkey. The key is stored DPAPI-encrypted in
-`%LOCALAPPDATA%\ThomasWCode\DictationApp\settings.json`; alternatively set `ASSEMBLYAI_API_KEY`. Logs are in
+First run opens a wizard for keys, microphone and hotkey. Settings are in
+`%LOCALAPPDATA%\ThomasWCode\DictationApp\settings.json`. Logs are in
 `%LOCALAPPDATA%\ThomasWCode\DictationApp\logs`, history in `history.db`, audio in `audio\`.
 
 ### Command-line switches
