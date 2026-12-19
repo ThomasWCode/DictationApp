@@ -81,7 +81,7 @@ public sealed class HotkeyServiceTests : IDisposable
 
     private async Task<string[]> EventsAsync()
     {
-        await Task.Delay(60); // events are dispatched on a background consumer
+        await _service.DrainAsync().WaitAsync(TimeSpan.FromSeconds(5));
         lock (_events)
         {
             return [.. _events];

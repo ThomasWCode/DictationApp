@@ -132,6 +132,7 @@ build/make_icon.py, build/app.ico, build/pack.ps1
   `DetailGuard` checks units, quantities, dates, negation and list items. It recognises English numbers through billions.
   An explicit correction can replace one word in a repeated dated phrase.
   “The smaller room on Tuesday? Sorry, I mean the larger room on Tuesday” keeps the second choice.
+  A tone edit can retain both phrases. The validator compares the final choice on each side.
   The check preserves later references to the smaller room and checks their order against the dates.
 - `WritingRules` protects recognised literal spans and selected keyterms. Local cleanup applies spoken commands.
   Both local and accepted model output get a single pass of phrase substitutions and optional final period removal.

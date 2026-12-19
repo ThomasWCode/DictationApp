@@ -9,7 +9,9 @@ Automated coverage that does not need a desktop: `dotnet test DictationApp.sln` 
 `DictationApp.exe --stream-test sample.wav` (real streaming session). `DictationApp.exe --simulate sample.wav --delay 5`
 runs the whole pipeline with a WAV in place of the microphone and pastes into whatever has focus after 5 s.
 
-## Version 0.8.0
+## Version 0.8.1
+
+- [ ] With cleanup set to None, a tone edit can retain both parts of a spoken correction.
 
 Use a scratch document and invented phrases. Keep profiles, logs and recordings private.
 The profiles contain plain text. Live transcription and model previews can incur charges.
