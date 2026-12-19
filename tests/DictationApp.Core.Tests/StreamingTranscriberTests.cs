@@ -4,6 +4,7 @@ using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text;
 using DictationApp.Core.Abstractions;
+using DictationApp.Core.Settings;
 using DictationApp.Core.Transcription;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
@@ -92,6 +93,54 @@ public class StreamingTranscriberTests
         await transcriber.DisposeAsync();
     }
 
+    [Fact]
+    public async Task Replay_can_receive_a_summary_after_the_live_billing_timeout()
+    {
+        await using var server = new ScriptedServer([Turn(0, "hello", false, false)],
+            [Turn(0, "Hello.", true, true, 1800)], pauseMs: 1150);
+        var (t, _) = await ConnectedAsync(server, "hello", manual: true);
+        await using var transcriber = t;
+        Assert.NotNull(await t.ShutdownAsync(TimeSpan.FromSeconds(2.5), default));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Manual_final_after_a_pause_starts_cleanup_even_if_no_partial_was_received(bool partial)
+    {
+        await using var server = new ScriptedServer(
+            partial ? [Turn(0, "hello", false, false)] : [],
+            [Turn(0, "Hello, world.", true, true, 300)]);
+        var (t, assembler) = await ConnectedAsync(server, partial ? "hello" : "", manual: true);
+        await using var transcriber = t;
+        string? atSignal = null;
+        var summary = await t.ShutdownAsync(TimeSpan.FromSeconds(2.5), default, () => atSignal = assembler.FinalText);
+        Assert.Equal("Hello, world.", atSignal);
+        Assert.NotNull(summary);
+    }
+
+    [Theory]
+    [InlineData(11000, 500)]
+    [InlineData(2000, null)]
+    [InlineData(2000, 3000)]
+    public async Task Manual_uncertain_final_waits_for_the_tail(int durationMs, int? firstEnd)
+    {
+        await using var server = new ScriptedServer([Turn(0, "start", false, false)],
+            [Turn(0, "Start.", true, true, firstEnd), Turn(1, "Tail.", true, true, durationMs - 100)], pauseMs: 30);
+        var (t, assembler) = await ConnectedAsync(server, "start", manual: true);
+        await using var transcriber = t;
+        for (var ms = 2000; ms < durationMs; ms += 1000)
+        {
+            await t.SendAudioAsync(new byte[32000], default);
+        }
+
+        var early = false;
+        var summary = await t.ShutdownAsync(TimeSpan.FromSeconds(2.5), default, () => early = true);
+        Assert.False(early);
+        Assert.NotNull(summary);
+        Assert.Equal("Start. Tail.", assembler.FinalText);
+    }
+
     private static string Text(TranscriptAssembler assembler)
     {
         lock (assembler)
@@ -101,7 +150,7 @@ public class StreamingTranscriberTests
     }
 
     /// <summary>Connects, sends 2 s of audio and waits until the server's answer to it is in the transcript.</summary>
-    private static async Task<(AssemblyAiStreamingTranscriber, TranscriptAssembler)> ConnectedAsync(ScriptedServer server, string heard)
+    private static async Task<(AssemblyAiStreamingTranscriber, TranscriptAssembler)> ConnectedAsync(ScriptedServer server, string heard, bool manual = false)
     {
         var keys = Substitute.For<IApiKeyProvider>();
         keys.GetApiKey().Returns("test-key");
@@ -114,7 +163,11 @@ public class StreamingTranscriberTests
                 assembler.Ingest(turn);
             }
         };
-        await transcriber.ConnectAsync(new SessionOptions { MinTurnSilenceMs = 1000 }, CancellationToken.None);
+        await transcriber.ConnectAsync(new SessionOptions
+        {
+            SpeechModel = manual ? AppSettings.SpeechModelAgentManual : AppSettings.SpeechModelPro,
+            MinTurnSilenceMs = 1000,
+        }, CancellationToken.None);
         await transcriber.SendAudioAsync(new byte[64000], CancellationToken.None);
         var deadline = DateTime.UtcNow.AddSeconds(3);
         while (Text(assembler) != heard)

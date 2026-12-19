@@ -77,7 +77,7 @@ public class SessionOptionsTests
         Assert.DoesNotContain("prompt=", std);
 
         var longPrompt = new string('p', 2000);
-        var pro = new SessionOptions { Prompt = longPrompt }.BuildQueryString();
+        var pro = new SessionOptions { SpeechModel = AppSettings.SpeechModelPro, Prompt = longPrompt }.BuildQueryString();
         var value = pro.Split("prompt=")[1].Split('&')[0];
         Assert.Equal(SessionOptions.MaxPromptLength, value.Length);
     }
@@ -304,6 +304,43 @@ public sealed class JsonSettingsStoreTests : IDisposable
     }
 
     [Fact]
+    public void New_settings_and_sessions_use_manual_turns()
+    {
+        var store = new JsonSettingsStore(Path.Combine(_dir, "settings.json"), NullLogger<JsonSettingsStore>.Instance);
+        Assert.Equal(AppSettings.SpeechModelAgentManual, store.Current.SpeechModel);
+        Assert.True(new SessionOptions().Manual);
+    }
+
+    [Theory]
+    [InlineData(AppSettings.SpeechModelPro, AppSettings.SpeechModelAgentManual)]
+    [InlineData(AppSettings.SpeechModelStandard, AppSettings.SpeechModelStandard)]
+    [InlineData(AppSettings.SpeechModelAgent, AppSettings.SpeechModelAgent)]
+    [InlineData(AppSettings.SpeechModelAgentManual, AppSettings.SpeechModelAgentManual)]
+    [InlineData("custom", "custom")]
+    public async Task Schema_v6_changes_only_the_previous_speech_default_and_only_once(string original, string expected)
+    {
+        var path = Path.Combine(_dir, "settings.json");
+        await new JsonSettingsStore(path, NullLogger<JsonSettingsStore>.Instance).SaveAsync(new AppSettings
+        {
+            SchemaVersion = 5,
+            SpeechModel = original,
+            LlmModel = "custom",
+            LlmFallbackModels = [],
+        });
+
+        var store = new JsonSettingsStore(path, NullLogger<JsonSettingsStore>.Instance);
+        Assert.Equal(6, store.Current.SchemaVersion);
+        Assert.Equal(expected, store.Current.SpeechModel);
+        Assert.Equal("custom", store.Current.LlmModel);
+        Assert.Empty(store.Current.LlmFallbackModels);
+        Assert.Contains("\"SchemaVersion\": 6", await File.ReadAllTextAsync(path));
+
+        await store.UpdateAsync(s => s.SpeechModel = AppSettings.SpeechModelPro);
+        var reloaded = new JsonSettingsStore(path, NullLogger<JsonSettingsStore>.Instance);
+        Assert.Equal(AppSettings.SpeechModelPro, reloaded.Current.SpeechModel);
+    }
+
+    [Fact]
     public async Task Schema_v1_settings_migrate_to_the_current_models()
     {
         Directory.CreateDirectory(_migrationDir);
@@ -311,7 +348,7 @@ public sealed class JsonSettingsStoreTests : IDisposable
         await File.WriteAllTextAsync(path, "{ \"SchemaVersion\": 1, \"LlmModel\": \"gemini-2.5-flash-lite\", \"LlmFallbackModels\": [\"gemini-2.5-flash\"], \"HotkeyMode\": \"Hold\" }");
         var store = new JsonSettingsStore(path, NullLogger<JsonSettingsStore>.Instance);
 
-        Assert.Equal(5, store.Current.SchemaVersion);
+        Assert.Equal(6, store.Current.SchemaVersion);
         Assert.Equal(AppSettings.DefaultLlmModel, store.Current.LlmModel);
         Assert.Equal(AppSettings.DefaultLlmBaseUrl, store.Current.LlmBaseUrl);
         Assert.Equal("gpt-6-luna", store.Current.LlmModel);
@@ -319,7 +356,7 @@ public sealed class JsonSettingsStoreTests : IDisposable
         Assert.Equal(FlowBarMode.Full, store.Current.FlowBarMode);
 
         // Written back at once, so the next start does not migrate the old file again.
-        Assert.Contains("\"SchemaVersion\": 5", await File.ReadAllTextAsync(path));
+        Assert.Contains("\"SchemaVersion\": 6", await File.ReadAllTextAsync(path));
         Directory.Delete(_migrationDir, recursive: true);
     }
 
@@ -331,7 +368,7 @@ public sealed class JsonSettingsStoreTests : IDisposable
         await File.WriteAllTextAsync(path, "{ \"SchemaVersion\": 3, \"GroqApiKeyProtected\": \"old\", \"LlmBaseUrl\": \"https://api.groq.com/openai/v1/\", \"LlmModel\": \"openai/gpt-oss-120b\", \"LlmFallbackModels\": [\"qwen/qwen3.8-27b\"], \"DefaultTone\": \"Formal\" }");
         var store = new JsonSettingsStore(path, NullLogger<JsonSettingsStore>.Instance);
 
-        Assert.Equal(5, store.Current.SchemaVersion);
+        Assert.Equal(6, store.Current.SchemaVersion);
         Assert.Equal("https://api.anthropic.com", store.Current.LlmBaseUrl);
         Assert.Equal("gpt-6-luna", store.Current.LlmModel);
         Assert.Equal("claude-haiku-5-5", Assert.Single(store.Current.LlmFallbackModels));
@@ -379,7 +416,7 @@ public sealed class JsonSettingsStoreTests : IDisposable
               "AnthropicApiKeyProtected": "protected" }
             """);
         var store = new JsonSettingsStore(path, NullLogger<JsonSettingsStore>.Instance);
-        Assert.Equal(5, store.Current.SchemaVersion);
+        Assert.Equal(6, store.Current.SchemaVersion);
         Assert.Equal("gpt-6-luna", store.Current.LlmModel);
         Assert.Equal("claude-haiku-5-5", Assert.Single(store.Current.LlmFallbackModels));
         Assert.Equal("protected", store.Current.AnthropicApiKeyProtected);
@@ -413,7 +450,7 @@ public sealed class JsonSettingsStoreTests : IDisposable
         };
         await new JsonSettingsStore(path, NullLogger<JsonSettingsStore>.Instance).SaveAsync(draft);
         var store = new JsonSettingsStore(path, NullLogger<JsonSettingsStore>.Instance);
-        Assert.Equal(5, store.Current.SchemaVersion);
+        Assert.Equal(6, store.Current.SchemaVersion);
         Assert.Equal(draft.LlmModel, store.Current.LlmModel);
         Assert.Equal(draft.LlmFallbackModels, store.Current.LlmFallbackModels);
         Assert.Equal(endpoint, store.Current.LlmBaseUrl);
@@ -439,7 +476,7 @@ public sealed class JsonSettingsStoreTests : IDisposable
             """);
         var store = new JsonSettingsStore(path, NullLogger<JsonSettingsStore>.Instance);
 
-        Assert.Equal(5, store.Current.SchemaVersion);
+        Assert.Equal(6, store.Current.SchemaVersion);
         Assert.Equal(["WINWORD", "slack", "Code", "notepad"], store.Current.AppRules.Select(r => r.ProcessGlob));
         Assert.Equal(Tone.Formal, store.Current.AppRules[^1].Tone);
         Directory.Delete(_migrationDir, recursive: true);

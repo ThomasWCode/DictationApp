@@ -6,6 +6,7 @@ using Anthropic.Core;
 using Anthropic.Exceptions;
 using Anthropic.Models.Messages;
 using DictationApp.Core.Abstractions;
+using DictationApp.Core.Dictionary;
 using DictationApp.Core.Settings;
 using DictationApp.Core.Transcription;
 using Microsoft.Extensions.Logging;
@@ -194,6 +195,12 @@ public sealed class LlmPostProcessor : ITextPostProcessor
                     validation = new ValidationResult(false, validation.Text, "disabled-shortening");
                 }
 
+                var text = validation.IsValid ? WritingRules.Finish(fallback, validation.Text, request) : string.Empty;
+                if (validation.IsValid && !TechnicalVocabulary.PreservesReferences(fallback, text, request.Keyterms))
+                {
+                    validation = new ValidationResult(false, validation.Text, "changed-reference");
+                }
+
                 if (!validation.IsValid)
                 {
                     attempts.Add($"{model}:invalid-{validation.Reason}");
@@ -204,7 +211,6 @@ public sealed class LlmPostProcessor : ITextPostProcessor
 
                 Volatile.Write(ref _lastCallTicks, _time.GetTimestamp());
                 _logger.LogInformation("LLM cleanup via {Model} in {Elapsed} ms (level={Level}, tone={Tone}, pauses={Pauses}, stop={Stop}, tokens={Prompt}+{Completion}, cache read {Read} write {Write})", model, sw.ElapsedMilliseconds, request.Level, request.Tone, pauseMarkers, stop ?? "none", reply.Input, reply.Output, reply.Read, reply.Write);
-                var text = WritingRules.Finish(fallback, validation.Text, request);
                 return new PostProcessResult(text, true, model, null, reply.Input, reply.Output, configurationProblem, reply.Read, reply.Write);
             }
             catch (HttpRequestException ex) when (luna && ex.StatusCode is not null)

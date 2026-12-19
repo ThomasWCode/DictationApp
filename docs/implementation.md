@@ -87,6 +87,8 @@ build/make_icon.py, build/app.ico, build/pack.ps1
 
 ## Step 3: streaming transcriber
 
+- Settings schema 6 changes every saved `universal-3-5-pro` selection to Realtime Agent 3.7 manual once.
+  Both new settings and new sessions default to manual. Other model choices survive migration.
 - `SessionOptions.BuildQueryString()` emits `sample_rate`, `speech_model`, `encoding=pcm_s16le`, `format_turns`,
   `keyterms_prompt`, optional prompt, languages and turn settings. The agent’s `:manual` suffix is local.
   The wire request uses the agent model ID with `mode=manual` and omits both turn silence thresholds.
@@ -95,8 +97,22 @@ build/make_icon.py, build/app.ico, build/pack.ps1
   `SemaphoreSlim` that serialises sends (ClientWebSocket allows one in-flight send).
 - Automatic mode sends a 300 ms silence tail. Manual mode skips it. Both send `ForceEndpoint`,
   wait for a closing turn and send `Terminate`. The handshake has a 2.5 s cap.
-  A confirmed closing turn lets processing proceed before billing if the audio backlog is at most 1.5 seconds.
-  Otherwise the orchestrator checks the summary. An unconfirmed ending goes to Retry.
+- In manual mode the latest formatted final turn can start cleanup before the billing summary.
+  It must answer `ForceEndpoint`. A prior partial transcript is optional. A duplicate closed turn does not qualify.
+  Its last word needs a positive end timestamp within the audio sent before `ForceEndpoint`.
+  The gap must be under nine seconds. This leaves one second of margin before the ten-second safety timeout.
+  An uncertain turn or an audio backlog over 1.5 seconds makes the app wait for the summary.
+  An unconfirmed ending goes to Retry.
+  WAV replays can use the remaining 2.5 s shutdown budget for a late summary. Live dictation gives billing up to 1 s.
+- `KeytermsSelector` ranks starred terms first. Within each group direct matches outrank filenames in technical contexts.
+  Usage count, last use and addition time break ties. Only existing terms enter the selection.
+  The app checks the selection once both the foreground lookup and stream connection finish.
+  It updates the stream if the terms or their order changed. Ranking uses the app, title and host locally.
+  Cleanup also ranks terms against the transcript.
+- `TechnicalVocabulary` matches saved filenames across word boundaries, hyphens and spoken dots.
+  It keeps the dot count and extension, skips ambiguous matches and recognises Wispr Flow, `pnpm build` and `pnpm dev`.
+- `DetailGuard` recognises a corrected quantity across a dash or sentence break. Signs and decimals remain significant.
+  `ListFormatter` joins a split count at the start of a bullet. A matching count alone cannot confirm the item survived.
 - `TranscriptAssembler` keeps a `SortedDictionary<turn_order, Turn>`; last delivery wins except that a closed turn
   is never replaced by a partial and a formatted final is never replaced by an unformatted one. `LiveText` and
   `FinalText` both include an open trailing partial (the plan's "trailing partial if the server never closed it").

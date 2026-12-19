@@ -33,7 +33,7 @@ public sealed class AppSettings
 
     public static bool IsOpenAiModel(string model) => string.Equals(model.Trim(), DefaultLlmModel, StringComparison.OrdinalIgnoreCase);
 
-    public int SchemaVersion { get; set; } = 5;
+    public int SchemaVersion { get; set; } = 6;
 
     /// <summary>AssemblyAI key (transcription). DPAPI-protected, base64. Never the plaintext key.</summary>
     public string? ApiKeyProtected { get; set; }
@@ -47,7 +47,7 @@ public sealed class AppSettings
     /// <summary>Optional GitHub token so the updater can read releases of a private repository. DPAPI-protected.</summary>
     public string? GitHubTokenProtected { get; set; }
 
-    public string SpeechModel { get; set; } = SpeechModelPro;
+    public string SpeechModel { get; set; } = SpeechModelAgentManual;
 
     /// <summary>Chord text such as "Ctrl+Win". Parsed by <see cref="HotkeyChord.Parse"/>.</summary>
     public string Hotkey { get; set; } = HotkeyChord.Default.ToString();

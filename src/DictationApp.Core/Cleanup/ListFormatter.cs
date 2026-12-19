@@ -53,6 +53,21 @@ public static partial class ListFormatter
         return markers;
     }
 
+    // A transcriber can end a turn between the count and the item ("- 2. Cables.").
+    // Join only a count at the start of a bullet. Keep decimals, numbered lists and mixed-case names.
+    private static readonly Regex SplitBullet = new(@"(?m)^([ \t]*[-*•][ \t]+[0-9]+)\.[ \t]+([\p{L}][\p{L}\p{N}'’\-]*|\uE001)(?:\.(?=[ \t]*\r?$))?");
+
+    internal static string JoinBulletQuantities(string text) => SplitBullet.Replace(text, m =>
+    {
+        var item = m.Groups[2].Value;
+        if (item.Length > 1 && char.IsUpper(item[0]) && item.Skip(1).All(char.IsLower))
+        {
+            item = item.ToLowerInvariant();
+        }
+
+        return m.Groups[1].Value + " " + item;
+    });
+
     public static string Format(string text)
     {
         if (string.IsNullOrWhiteSpace(text))
@@ -60,6 +75,7 @@ public static partial class ListFormatter
             return text;
         }
 
+        text = JoinBulletQuantities(text);
         var markers = Marker().Matches(text)
             .Select(m => (m.Index, m.Length, Value: ValueOf(m)))
             .Where(m => m.Value > 0)

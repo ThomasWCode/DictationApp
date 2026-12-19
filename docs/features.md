@@ -23,7 +23,10 @@ updates, Open logs folder, Quit). Double-clicking the tray icon opens History.
 | 20-minute cap | A dictation is finalised automatically after 20 minutes (configurable 1–180). AssemblyAI bills per session second and caps sessions at 3 h. |
 | Flow bar | A dark pill at the bottom centre of the target window's monitor, never focusable (WS_EX_NOACTIVATE). Three modes (Settings › General): **Full** shows a pulsing dot while recording, the state (Listening, Finishing, Cleaning up, Inserting), the level bars, the live transcript, and tone/level chips that can be clicked with the mouse, and lingers for 1.8 s after a dictation to show "Nothing heard", "Discarded", "cleanup skipped" or "Failed". **Minimal** is a 64×28 px pill with only the level bars, gone as soon as the dictation ends. **Hidden** shows nothing. The level bars are the phone's: five white bars on a red pill (amber while offline, breathing blue while the text is finished and inserted), scaled to the room's noise floor and the speaker's own loudness so quiet and loud voices both fill them. The bar window is created hidden at start-up, so the first press does not wait for it to be built. |
 | Next dictation | Start another recording once the microphone stops, even during cleanup or insertion. The Flow bar follows the newest recording. Delivery stays in order. A press while already recording or during Retry can still be refused. |
-| Speech model | Settings › API defaults to Universal-3.5 Pro. You can also select Universal Streaming or `assemblyai-stt-3-7-realtime-agent`. The agent normally detects turns automatically. The `:manual` option asks it to end the turn when you stop recording. |
+| Speech model | Settings › API defaults to Realtime Agent 3.7 with the `:manual` suffix. Stopping ends the turn. Choose the Agent entry without that suffix for automatic detection. |
+
+Version 0.9.0 switches every existing Universal-3.5 Pro selection to manual once, including deliberate choices.
+You can switch back to Pro. Universal Streaming and both Agent modes keep their saved selections.
 
 ## Where the text goes
 
@@ -51,7 +54,9 @@ well.
 
 AssemblyAI transcribes the audio. **Fast replies** can finish a short, complete response such as “Thanks!” locally.
 The app still uses remote cleanup for shortening, custom writing hints and **Clean again**.
-Formal tone, High cleanup, numbers, lists and self-corrections also rule out the fast reply shortcut.
+Formal tone, High cleanup and self-corrections also rule out the fast reply shortcut.
+Numbers and lists normally need remote cleanup. A simple spoken bullet list with a count and one word
+per item can finish locally, including a short heading such as “Packing list”.
 With **None** and **Neutral**, ordinary dictation uses local formatting.
 
 Remote cleanup uses OpenAI Responses or Anthropic Messages. The prompt tells the model to edit the transcript
@@ -86,8 +91,12 @@ A list can start with “First, buy milk. Second, get bread.” or “One, buy m
 The local formatter also understands repeated “bullet point” and sequential numbered markers such as “1.” and “2)”.
 It leaves ordinary phrases like “first prize” and “add a comma after the last word” intact.
 
-The app can start cleanup when a confirmed closing turn covers the recording.
-If the last words are uncertain, it waits for the transcription summary.
+At the start of a bullet, `- 2. Cables.` becomes `- 2 cables`. Decimal quantities and numbered lists keep their meaning.
+The validator treats “45 boxes— no, 54 boxes” and “45 boxes. No. 54 boxes” as corrections to 54 boxes.
+It checks that a later “do not” survives. If the model edit fails, local formatting may retain both counts.
+
+Manual mode skips the extra silence at the end. A confirmed final turn lets cleanup begin before the session summary.
+If the ending is uncertain or too much audio is waiting, the app waits for that summary.
 When neither confirms the ending, History keeps the recording for Retry.
 
 Each remote model gets up to four seconds within an eight-second total.
@@ -136,10 +145,17 @@ to 250 ms) so host rules work per tab.
 
 ## Personal dictionary
 
-Terms (names, acronyms, drug names) are sent to AssemblyAI as `keyterms_prompt` on every session and listed in
-the LLM prompt as spellings to preserve. Up to 100 terms of ≤50 characters are sent: starred first, then most
-used, then most recently used. Use counts are updated automatically when a term appears in a dictation. Editing
-the dictionary during a dictation pushes the new list mid-session (`UpdateConfiguration`).
+The app selects up to 100 saved terms of at most 50 characters each. Starred terms take priority.
+Within each group it favours matches to the app, window title, website host and available transcript.
+Technical contexts also favour filenames. Usage and recency break ties. Ranking happens locally.
+The app sends selected terms to AssemblyAI and includes selected spellings in remote cleanup requests.
+
+Save `processTabPanels.test.ts` to restore the filename from “process tab panels dot test dot t s”
+or `process-tab-panels.test.ts`. If two saved names match, the formatter leaves the ambiguous spelling alone.
+It also recognises “Whisper Flow” as `Wispr Flow` and restores commands such as `pnpm build` and `pnpm dev`.
+Explicit corrections and exact saved spellings take priority.
+
+DictationApp counts uses of selected terms. Editing the dictionary during dictation updates the active session.
 
 Open **Correct last dictation**, fix the text and choose **Find corrections**.
 **Add term** saves a starred spelling. Tick **Replace** to apply a phrase correction in every app.

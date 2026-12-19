@@ -123,7 +123,8 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
         await StartAsync();
         _hotkey.PressChord();
         await WaitForState(DictationState.Arming);
-        Assert.True(_capture.IsRunning);
+        // Arming acknowledges the hotkey before the microphone is opened.
+        await WaitFor(() => _capture.IsRunning, "microphone started");
         Assert.Equal(DictationState.Arming, _hub.Current.State);
 
         // Audio captured before the socket is ready must be buffered, not lost.
@@ -736,8 +737,34 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Ranked_terms_follow_the_window_and_transcript_without_adding_the_title()
+    {
+        await _settings.UpdateAsync(s =>
+        {
+            s.Dictionary = Enumerable.Range(1, 100).Select(n => new Core.Dictionary.DictionaryTerm
+            {
+                Term = $"unused{n}", UseCount = 10,
+            }).ToList();
+            s.Dictionary.Add(new() { Term = "DailyBoard" });
+            s.Dictionary.Add(new() { Term = "ProjectLog" });
+        });
+        _foreground.Context = _foreground.Context with { WindowTitle = "DailyBoard private title" };
+        await StartAsync();
+        await DictateAsync("Open ProjectLog.");
+
+        var speech = _transcriber.UpdatedTerms ?? _transcriber.Options!.Keyterms;
+        Assert.Equal(100, speech.Count);
+        Assert.Contains("DailyBoard", speech);
+        Assert.DoesNotContain("DailyBoard private title", speech);
+        Assert.Contains("DailyBoard", _post.LastRequest!.Keyterms);
+        Assert.Contains("ProjectLog", _post.LastRequest.Keyterms);
+        Assert.DoesNotContain("DailyBoard private title", _post.LastRequest.Keyterms);
+    }
+
+    [Fact]
     public async Task Sessions_wait_for_a_real_pause_before_ending_a_turn()
     {
+        await _settings.UpdateAsync(s => s.SpeechModel = AppSettings.SpeechModelPro);
         await StartAsync();
         _hotkey.PressChord();
         await WaitFor(() => _transcriber.Options is not null, "connect");
@@ -1765,7 +1792,13 @@ public sealed class DictationOrchestratorTests : IAsyncDisposable
             return ValueTask.CompletedTask;
         }
 
-        public Task UpdateConfigurationAsync(IReadOnlyList<string>? keyterms, string? prompt, CancellationToken ct) => Task.CompletedTask;
+        public IReadOnlyList<string>? UpdatedTerms { get; private set; }
+
+        public Task UpdateConfigurationAsync(IReadOnlyList<string>? keyterms, string? prompt, CancellationToken ct)
+        {
+            UpdatedTerms = keyterms;
+            return Task.CompletedTask;
+        }
 
         /// <summary>When set, shutdown fails like a socket that dropped during the handshake.</summary>
         public Exception? ShutdownError { get; set; }

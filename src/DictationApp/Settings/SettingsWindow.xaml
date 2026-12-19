@@ -107,7 +107,7 @@
               <TextBox Grid.Row="3" Grid.Column="1" Text="{Binding LlmFallbackModels, UpdateSourceTrigger=PropertyChanged}" Margin="0,3" />
             </Grid>
             <TextBlock Style="{StaticResource Hint}" Text="Use gpt-6-luna for OpenAI. Other models use the Anthropic endpoint. Separate fallback models with commas. Cleanup tries them in order." />
-            <TextBlock Style="{StaticResource Hint}" Text="The real-time agent uses automatic turns by default. Choose the :manual variant to end the turn when you stop dictating." />
+            <TextBlock Style="{StaticResource Hint}" Text="Realtime Agent 3.7 uses manual turns by default. The turn ends when you stop dictating. Choose the model without :manual for automatic turns." />
           </StackPanel>
         </ScrollViewer>
       </TabItem>
