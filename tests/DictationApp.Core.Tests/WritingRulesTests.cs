@@ -87,6 +87,20 @@ public class WritingRulesTests
     [InlineData("Send 15, sorry 45 boxes.", "Send 15 boxes.")]
     [InlineData("First, buy milk. Second, post the letter.", "1. Buy milk.")]
     [InlineData("Bullet point tea. Bullet point milk. Bullet point sugar.", "- Tea\n- Sugar")]
+    [InlineData("Send one hundred boxes.", "Send 1 box.")]
+    [InlineData("Send one and two boxes.", "Send 3 boxes.")]
+    [InlineData("Send one two boxes.", "Send 12 boxes.")]
+    [InlineData("Send one hundred and two hundred boxes.", "Send 102 boxes.")]
+    [InlineData("Send 100 and 20 boxes.", "Send 120 boxes.")]
+    [InlineData("Ship 0,125 kg.", "Ship 125 kg.")]
+    [InlineData("Ship 1,25 kg.", "Ship 125 kg.")]
+    [InlineData("Pay £12,345.67 today.", "Pay £1234567 today.")]
+    [InlineData("Use negative one hundred milligrams.", "Use 100 mg.")]
+    [InlineData("Use 1000 mg.", "Use 1,000 g.")]
+    [InlineData("Send 45 boxes, no, 54 boxes.", "Send 45 boxes.")]
+    [InlineData("Send 45 boxes, no, 54 boxes.", "Send 55 boxes.")]
+    [InlineData("Ship 45 kg, sorry, 54 kg.", "Ship 54 g.")]
+    [InlineData("Send 45 boxes, no, 54 boxes.", "Send 45 and 54 boxes.")]
     public void Rejects_changed_details(string raw, string answer) =>
         Assert.False(OutputValidator.Validate(raw, answer).IsValid);
 
@@ -98,6 +112,22 @@ public class WritingRulesTests
     [InlineData("First, buy milk. Second, post the letter.", "1. Buy milk.\n2. Post the letter.")]
     [InlineData("Bullet point tea. Bullet point milk.", "1. Tea\n2. Milk")]
     [InlineData("Send 4 boxes. Scratch that. Send 7 boxes.", "Send 7 boxes.")]
+    [InlineData("Send one hundred boxes.", "Send 100 boxes.")]
+    [InlineData("Send 1000 boxes.", "Send 1,000 boxes.")]
+    [InlineData("Ship one hundred and twenty-three kilograms.", "Ship 123 kg.")]
+    [InlineData("Pack one thousand and five boxes.", "Pack 1,005 boxes.")]
+    [InlineData("Send two billion three hundred million forty thousand and six boxes.", "Send 2,300,040,006 boxes.")]
+    [InlineData("Pay £12,345.67 today.", "Pay £12345.67 today.")]
+    [InlineData("Use negative one hundred milligrams.", "Use -100 mg.")]
+    [InlineData("Send 45 boxes, no, 54 boxes.", "Send 54 boxes.")]
+    [InlineData("Send forty five boxes, sorry, fifty four boxes.", "Send 54 boxes.")]
+    [InlineData("Send 45 kg, I mean 54 kg.", "Send 54 kg.")]
+    [InlineData("Use 45mg, no, 54g.", "Use 54 g.")]
+    [InlineData("Send 45 kilograms, make that 54.", "Send 54 kg.")]
+    [InlineData("Use one hundred kilograms, no, two hundred kilograms.", "Use 200 kg.")]
+    [InlineData("Send one and two boxes.", "Send 1 and 2 boxes.")]
+    [InlineData("Send one two boxes.", "Send 1 2 boxes.")]
+    [InlineData("Send one hundred and two hundred boxes.", "Send 100 and 200 boxes.")]
     public void Accepts_equivalent_details(string raw, string answer) =>
         Assert.True(OutputValidator.Validate(raw, answer).IsValid);
 
