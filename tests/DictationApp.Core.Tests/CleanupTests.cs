@@ -271,6 +271,39 @@ public class PostProcessorRouterTests
     }
 }
 
+public class BritishSpellingTests
+{
+    private static readonly PostProcessRequest Request = new(CleanupLevel.None, Tone.Neutral, [], "Notes", null, null);
+
+    [Fact]
+    public void Local_prose_uses_British_spelling_without_guessing_the_meaning()
+    {
+        Assert.Equal("Organise the favourite COLOURS by centre. I travelled and synchronised the program.",
+            WritingRules.Format("organize the favorite COLORS by center. I traveled and synchronized the program.", Request));
+        Assert.Equal("Check the meter and the prize size.", WritingRules.Format("Check the meter and the prize size.", Request));
+    }
+
+    [Fact]
+    public void Explicit_spellings_and_literals_take_priority()
+    {
+        var request = Request with { Keyterms = ["Color Studio"], Replacements = "nickname => Favorite" };
+        const string literals = "Color Studio, “color”, `color`, color.css, --color, myColor, https://example.com/color";
+        Assert.Equal($"Use colour with {literals} and Favorite.",
+            WritingRules.Format($"Use color with {literals} and nickname.", request));
+    }
+
+    [Fact]
+    public void Validation_accepts_equivalent_spellings_but_still_checks_list_items()
+    {
+        const string raw = "- Color\n- Flavor\n- Behavior\n- Center";
+        const string reply = "- Colour\n- Flavour\n- Behaviour\n- Centre";
+        var result = OutputValidator.Validate(raw, reply);
+        Assert.True(result.IsValid, result.Reason);
+        Assert.Equal(reply, result.Text);
+        Assert.Equal("missing-item", OutputValidator.Validate(raw, reply.Replace("Flavour", "Colour")).Reason);
+    }
+}
+
 public class OutputValidatorTests
 {
     private const string Input = "so um I think we should ship on tuesday what do you think";

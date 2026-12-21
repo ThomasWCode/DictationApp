@@ -161,6 +161,7 @@ public static class WritingRules
         if (normalise)
         {
             s = SpokenCommandNormaliser.Normalise(s);
+            s = BritishSpelling.Apply(s);
         }
 
         if (pairs.Count != 0)

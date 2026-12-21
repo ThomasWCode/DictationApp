@@ -59,8 +59,9 @@ public static partial class OutputValidator
             }
         }
 
-        var source = SpokenCommandNormaliser.Normalise(rawInput);
-        var answer = text;
+        // Compare equivalent spellings for word overlap and list items. Keep the actual reply intact.
+        var source = BritishSpelling.Apply(SpokenCommandNormaliser.Normalise(rawInput));
+        var answer = BritishSpelling.Apply(text);
         if (concise || abbreviations)
         {
             source = ExpandShortenings(source);
