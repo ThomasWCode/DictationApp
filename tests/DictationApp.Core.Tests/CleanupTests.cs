@@ -271,6 +271,72 @@ public class PostProcessorRouterTests
     }
 }
 
+public class BritishSpellingTests
+{
+    private static readonly PostProcessRequest Request = new(CleanupLevel.None, Tone.Neutral, [], "Notes", null, null);
+
+    [Fact]
+    public void Local_prose_uses_British_spelling_without_guessing_the_meaning()
+    {
+        Assert.Equal("Organise the favourite COLOURS by centre. I travelled and synchronised the program.",
+            WritingRules.Format("organize the favorite COLORS by center. I traveled and synchronized the program.", Request));
+        Assert.Equal("Check the meter and the prize size.", WritingRules.Format("Check the meter and the prize size.", Request));
+    }
+
+    [Fact]
+    public void Local_spelling_respects_language_and_possible_names()
+    {
+        Assert.Equal("Es un honor.", WritingRules.Format("Es un honor.", Request));
+        Assert.Equal("Das Theater.", WritingRules.Format("Das Theater.", Request));
+        Assert.Equal("The color.", WritingRules.Format("The color.", Request with { IsEnglish = false }));
+        Assert.Equal("Colour.", WritingRules.Format("Color.", Request with { IsEnglish = true }));
+        Assert.Equal("Ask Gray about Pearl Harbor and the colour.",
+            WritingRules.Format("Ask Gray about Pearl Harbor and the color.", Request));
+    }
+
+    [Fact]
+    public void Only_validation_equates_context_dependent_variants()
+    {
+        const string raw = "- License\n- Color\n- Program";
+        Assert.True(OutputValidator.Validate(raw, "- Licence\n- Colour\n- Programme").IsValid);
+        Assert.True(OutputValidator.Validate("- Tires\n- Licenses", "- Tyres\n- Licences").IsValid);
+        Assert.Equal("License the program.", WritingRules.Format("License the program.", Request));
+    }
+
+    [Fact]
+    public void Remote_spelling_keeps_spoken_corrections_and_respects_explicit_overrides()
+    {
+        var request = Request with { Replacements = "color => hue" };
+        const string raw = "I like this color.";
+        const string reply = "I like this colour.";
+        var local = WritingRules.Format(raw, request);
+        Assert.Equal("I like this hue.", WritingRules.Finish(local, reply, request, raw));
+        Assert.Equal(reply, WritingRules.Finish(reply, reply, request, reply));
+        var specific = request with { Replacements = "color => hue\ncolour => shade" };
+        Assert.Equal("I like this shade.", WritingRules.Finish(local, reply, specific, raw));
+    }
+
+    [Fact]
+    public void Explicit_spellings_and_literals_take_priority()
+    {
+        var request = Request with { Keyterms = ["Color Studio"], Replacements = "nickname => Favorite" };
+        const string literals = "Color Studio, “color”, `color`, color.css, --color, myColor, https://example.com/color";
+        Assert.Equal($"Use colour with {literals} and Favorite.",
+            WritingRules.Format($"Use color with {literals} and nickname.", request));
+    }
+
+    [Fact]
+    public void Validation_accepts_equivalent_spellings_but_still_checks_list_items()
+    {
+        const string raw = "- Color\n- Flavor\n- Behavior\n- Center";
+        const string reply = "- Colour\n- Flavour\n- Behaviour\n- Centre";
+        var result = OutputValidator.Validate(raw, reply);
+        Assert.True(result.IsValid, result.Reason);
+        Assert.Equal(reply, result.Text);
+        Assert.Equal("missing-item", OutputValidator.Validate(raw, reply.Replace("Flavour", "Colour")).Reason);
+    }
+}
+
 public class OutputValidatorTests
 {
     private const string Input = "so um I think we should ship on tuesday what do you think";

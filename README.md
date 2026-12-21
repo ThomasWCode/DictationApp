@@ -4,7 +4,9 @@ Hold-to-talk dictation for Windows in the style of Wispr Flow, built on Assembly
 release: cleaned-up text lands in whatever text box has focus. If nothing editable has focus the text goes to the
 clipboard with a toast. Native .NET 8 + WPF, tray-resident, ~60 MB idle.
 
-## Dictation in 0.10.0
+## Dictation in 0.10.1
+
+- **British English** spelling applies to dictated prose. Fast replies handle common spellings locally.
 
 - **Record again** once the microphone stops. The previous dictation can finish processing while you speak.
   The app delivers the results in order.

@@ -16,7 +16,8 @@ public sealed record PostProcessRequest(
     bool OmitPeriod = false,
     string Replacements = "",
     bool ForceRemote = false,
-    bool RuleShortening = false);
+    bool RuleShortening = false,
+    bool? IsEnglish = null);
 
 /// <param name="ConfigurationProblem">
 /// A settings problem that will recur on every dictation (rejected key, a model the key may not use, an unknown or

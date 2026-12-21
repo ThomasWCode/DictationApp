@@ -172,6 +172,10 @@ public class WritingRulesTests
         var llm = new LlmPostProcessor(Substitute.For<IHttpClientFactory>(), Substitute.For<IApiKeyProvider>(),
             settings, NullLogger<LlmPostProcessor>.Instance);
         var router = new PostProcessorRouter(new PassthroughPostProcessor(), llm);
+        var reply = await router.ProcessAsync("That’s my favorite color.", Chat, CancellationToken.None);
+        Assert.True(reply.Local);
+        Assert.Equal("That’s my favourite colour", reply.Text);
+
         foreach (var raw in new[] { "Thanks!", "Yes", "By the way, I don't know.", "See you tomorrow.", "No problem", "Is that all?" })
         {
             Assert.True((await router.ProcessAsync(raw, Chat, CancellationToken.None)).Local);

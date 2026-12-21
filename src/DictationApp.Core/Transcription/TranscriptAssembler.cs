@@ -53,6 +53,20 @@ public sealed class TranscriptAssembler
     /// <summary>Joined text of end_of_turn turns, plus a trailing partial if the server never closed it.</summary>
     public string FinalText => Join(includeOpenTurns: true);
 
+    // Never respell a mixed-language recording as English. Some models omit language codes.
+    public bool? IsEnglish
+    {
+        get
+        {
+            lock (_lock)
+            {
+                var codes = _turns.Values.Where(t => t.BestText.Length > 0).Select(t => t.LanguageCode)
+                    .Where(code => !string.IsNullOrWhiteSpace(code)).ToList();
+                return codes.Count == 0 ? null : codes.All(code => code!.Split('-', '_')[0].Equals("en", StringComparison.OrdinalIgnoreCase));
+            }
+        }
+    }
+
     /// <summary>Only turns the server explicitly closed.</summary>
     public string ClosedText => Join(includeOpenTurns: false);
 

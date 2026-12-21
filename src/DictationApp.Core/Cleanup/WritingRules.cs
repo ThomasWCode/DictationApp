@@ -15,9 +15,9 @@ public static class WritingRules
     public static bool IsAcronym(string word) => Acronyms.Values.Contains(word, StringComparer.OrdinalIgnoreCase);
 
     // A cleaner can mistake the chosen opening for filler. Restore only an explicit, unretracted opener.
-    internal static string Finish(string local, string answer, PostProcessRequest request)
+    internal static string Finish(string local, string answer, PostProcessRequest request, string? raw = null)
     {
-        var text = Apply(answer, request, local: local);
+        var text = Apply(answer, request, local: local, raw: raw);
         var opening = local.Split(new[] { ' ', ',', '!', '.' }, 2)[0];
         if (!request.Acronyms || opening is not ("btw" or "fyi" or "imo" or "tbh" or "omg" or "ngl" or "tbf") ||
             !local.StartsWith(opening + ", ", StringComparison.Ordinal) || text.Contains('\n') ||
@@ -95,7 +95,7 @@ public static class WritingRules
     public static string Format(string text, PostProcessRequest request) => Apply(text, request, normalise: true);
 
     // Never interpret the model's punctuation a second time. Both paths use the same literal, single-pass replacements.
-    internal static string Apply(string text, PostProcessRequest request, bool normalise = false, string? local = null)
+    internal static string Apply(string text, PostProcessRequest request, bool normalise = false, string? local = null, string? raw = null)
     {
         var pairs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (request.Acronyms || (request.Concise && !request.RuleShortening))
@@ -120,6 +120,21 @@ public static class WritingRules
             if (parts.Length == 2 && parts[0].Length > 0 && parts[1].Length > 0)
             {
                 corrections[Key(parts[0])] = parts[1];
+            }
+        }
+
+        // The model can respell a correction source. Only add aliases for phrases actually dictated.
+        // An explicit correction for the British spelling always wins.
+        if (raw != null && corrections.Count != 0 && request.IsEnglish != false)
+        {
+            var prose = Literal.Replace(raw, " ");
+            foreach (Match match in PhrasePattern(corrections.Keys).Matches(prose))
+            {
+                var source = Key(match.Value);
+                if (corrections.TryGetValue(source, out var replacement))
+                {
+                    corrections.TryAdd(BritishSpelling.ForComparison(source), replacement);
+                }
             }
         }
 
@@ -161,6 +176,7 @@ public static class WritingRules
         if (normalise)
         {
             s = SpokenCommandNormaliser.Normalise(s);
+            s = BritishSpelling.Apply(s, request.IsEnglish);
         }
 
         if (pairs.Count != 0)
