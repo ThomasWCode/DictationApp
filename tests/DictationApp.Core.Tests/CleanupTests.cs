@@ -284,6 +284,39 @@ public class BritishSpellingTests
     }
 
     [Fact]
+    public void Local_spelling_respects_language_and_possible_names()
+    {
+        Assert.Equal("Es un honor.", WritingRules.Format("Es un honor.", Request));
+        Assert.Equal("Das Theater.", WritingRules.Format("Das Theater.", Request));
+        Assert.Equal("The color.", WritingRules.Format("The color.", Request with { IsEnglish = false }));
+        Assert.Equal("Colour.", WritingRules.Format("Color.", Request with { IsEnglish = true }));
+        Assert.Equal("Ask Gray about Pearl Harbor and the colour.",
+            WritingRules.Format("Ask Gray about Pearl Harbor and the color.", Request));
+    }
+
+    [Fact]
+    public void Only_validation_equates_context_dependent_variants()
+    {
+        const string raw = "- License\n- Color\n- Program";
+        Assert.True(OutputValidator.Validate(raw, "- Licence\n- Colour\n- Programme").IsValid);
+        Assert.True(OutputValidator.Validate("- Tires\n- Licenses", "- Tyres\n- Licences").IsValid);
+        Assert.Equal("License the program.", WritingRules.Format("License the program.", Request));
+    }
+
+    [Fact]
+    public void Remote_spelling_keeps_spoken_corrections_and_respects_explicit_overrides()
+    {
+        var request = Request with { Replacements = "color => hue" };
+        const string raw = "I like this color.";
+        const string reply = "I like this colour.";
+        var local = WritingRules.Format(raw, request);
+        Assert.Equal("I like this hue.", WritingRules.Finish(local, reply, request, raw));
+        Assert.Equal(reply, WritingRules.Finish(reply, reply, request, reply));
+        var specific = request with { Replacements = "color => hue\ncolour => shade" };
+        Assert.Equal("I like this shade.", WritingRules.Finish(local, reply, specific, raw));
+    }
+
+    [Fact]
     public void Explicit_spellings_and_literals_take_priority()
     {
         var request = Request with { Keyterms = ["Color Studio"], Replacements = "nickname => Favorite" };

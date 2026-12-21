@@ -60,8 +60,8 @@ public static partial class OutputValidator
         }
 
         // Compare equivalent spellings for word overlap and list items. Keep the actual reply intact.
-        var source = BritishSpelling.Apply(SpokenCommandNormaliser.Normalise(rawInput));
-        var answer = BritishSpelling.Apply(text);
+        var source = BritishSpelling.ForComparison(SpokenCommandNormaliser.Normalise(rawInput));
+        var answer = BritishSpelling.ForComparison(text);
         if (concise || abbreviations)
         {
             source = ExpandShortenings(source);

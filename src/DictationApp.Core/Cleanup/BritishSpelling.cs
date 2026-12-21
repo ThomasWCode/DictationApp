@@ -65,19 +65,70 @@ internal static class BritishSpelling
         return words;
     }
 
-    internal static string Apply(string text) => Word.Replace(text, match =>
+    // These pairs need context. Accept either spelling during validation without changing the text.
+    private static readonly Dictionary<string, string> Equivalents = new(Spellings, StringComparer.OrdinalIgnoreCase)
     {
-        var word = match.Value;
-        if (!Spellings.TryGetValue(word.ToLowerInvariant(), out var spelling))
+        ["license"] = "licence",
+        ["licenses"] = "licences",
+        ["practice"] = "practise",
+        ["practices"] = "practises",
+        ["practiced"] = "practised",
+        ["practicing"] = "practising",
+        ["program"] = "programme",
+        ["programs"] = "programmes",
+        ["tire"] = "tyre",
+        ["tires"] = "tyres",
+        ["meter"] = "metre",
+        ["meters"] = "metres",
+    };
+
+    internal static string ForComparison(string text) =>
+        Word.Replace(text, m => Equivalents.GetValueOrDefault(m.Value, m.Value));
+
+    // When the transcriber omits the language, require evidence of English before changing shared words.
+    private static readonly Regex EnglishContext = new(@"\b(?:the|this|that|these|those|my|your|our|their|his|her|its|we|you|they|it|is|are|was|were|has|have|been|does|did|can|could|would|should|will|please|and|with|for|from|what|how|why|where|love|like|need|want|favorite|colors|organize|realize|traveling)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    internal static string Apply(string text, bool? isEnglish)
+    {
+        if (!(isEnglish ?? EnglishContext.IsMatch(text)))
         {
-            return word;
+            return text;
         }
 
-        if (word.All(char.IsUpper))
+        return Word.Replace(text, match =>
         {
-            return spelling.ToUpperInvariant();
-        }
+            var word = match.Value;
+            if (!Spellings.TryGetValue(word.ToLowerInvariant(), out var spelling))
+            {
+                return word;
+            }
 
-        return word.Skip(1).Any(char.IsUpper) ? word : word[0] + spelling[1..];
-    });
+            if (word.All(char.IsUpper))
+            {
+                return spelling.ToUpperInvariant();
+            }
+
+            // Preserve mixed case and possible names such as Gray and Pearl Harbor.
+            if (word.Skip(1).Any(char.IsUpper))
+            {
+                return word;
+            }
+
+            if (char.IsUpper(word[0]))
+            {
+                var previous = match.Index - 1;
+                while (previous >= 0 && text[previous] is ' ' or '\t')
+                {
+                    previous--;
+                }
+
+                if (word == "Gray" || (previous >= 0 && !".!?\n".Contains(text[previous])))
+                {
+                    return word;
+                }
+            }
+
+            return word[0] + spelling[1..];
+        });
+    }
 }

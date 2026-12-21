@@ -61,7 +61,9 @@ With **None** and **Neutral**, ordinary dictation uses local formatting.
 
 Remote cleanup uses British English spelling for English prose and keeps other languages as spoken.
 Fast replies and local fallback convert common spellings such as “favourite”, “colour” and “organise”.
-Local formatting leaves context-dependent choices such as “program” and “programme” alone.
+Local formatting skips spelling changes when the transcriber identifies another language.
+If no language is reported, it looks for common English words before changing spellings.
+It leaves possible names and context-dependent choices such as “program” and “programme” alone.
 Saved dictionary terms and replacements take priority. The raw transcript stays unchanged.
 
 Remote cleanup uses OpenAI Responses or Anthropic Messages. The prompt tells the model to edit the transcript

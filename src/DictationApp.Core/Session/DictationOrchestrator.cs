@@ -274,7 +274,7 @@ public sealed class DictationOrchestrator : BackgroundService
             }
 
             var request = WritingOptions.For(record).Request(record, settings, CleanupTerms(settings, record, transcript.Text),
-                transcript.PauseMarkedText, record.Shortened);
+                transcript.PauseMarkedText, record.Shortened) with { IsEnglish = transcript.IsEnglish };
             var result = await _postProcessor.ProcessAsync(transcript.Text, request, token).ConfigureAwait(false);
             ReportCleanupProblem(result);
 
@@ -431,7 +431,7 @@ public sealed class DictationOrchestrator : BackgroundService
             await sender.ConfigureAwait(false);
             var termination = await transcriber.ShutdownAsync(HandshakeCap, ct).ConfigureAwait(false);
             var duration = TimeSpan.FromSeconds((double)Interlocked.Read(ref bytes) / (AudioFrame.SampleRate * 2));
-            return new WavTranscription(assembler.FinalText, duration, transcriber.ConnectLatency, termination, sw.Elapsed, assembler.PauseMarkedText);
+            return new WavTranscription(assembler.FinalText, duration, transcriber.ConnectLatency, termination, sw.Elapsed, assembler.PauseMarkedText, assembler.IsEnglish);
         }
         finally
         {
@@ -964,7 +964,8 @@ public sealed class DictationOrchestrator : BackgroundService
             record.Shortened = session.Shorten || session.Rule.Concise;
             var keyterms = CleanupTerms(settings, record, rawText);
             var request = WritingOptions.From(session.Rule).Request(record, settings, keyterms,
-                session.Assembler.PauseMarkedText, record.Shortened, confirmed: !session.Assembler.HasOpenTurn && session.Connections == 1);
+                session.Assembler.PauseMarkedText, record.Shortened, confirmed: !session.Assembler.HasOpenTurn && session.Connections == 1)
+                with { IsEnglish = session.Assembler.IsEnglish };
             session.Mark("cleanupStart");
             var result = await _postProcessor.ProcessAsync(rawText, request, ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
@@ -2417,4 +2418,4 @@ public sealed class DictationOrchestrator : BackgroundService
     }
 }
 
-public sealed record WavTranscription(string Text, TimeSpan AudioDuration, TimeSpan? ConnectLatency, TerminationMessage? Termination, TimeSpan WallClock, string? PauseMarkedText = null);
+public sealed record WavTranscription(string Text, TimeSpan AudioDuration, TimeSpan? ConnectLatency, TerminationMessage? Termination, TimeSpan WallClock, string? PauseMarkedText = null, bool? IsEnglish = null);

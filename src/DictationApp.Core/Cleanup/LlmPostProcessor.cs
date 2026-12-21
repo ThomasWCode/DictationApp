@@ -195,7 +195,7 @@ public sealed class LlmPostProcessor : ITextPostProcessor
                     validation = new ValidationResult(false, validation.Text, "disabled-shortening");
                 }
 
-                var text = validation.IsValid ? WritingRules.Finish(fallback, validation.Text, request) : string.Empty;
+                var text = validation.IsValid ? WritingRules.Finish(fallback, validation.Text, request, rawTranscript) : string.Empty;
                 if (validation.IsValid && !TechnicalVocabulary.PreservesReferences(fallback, text, request.Keyterms))
                 {
                     validation = new ValidationResult(false, validation.Text, "changed-reference");

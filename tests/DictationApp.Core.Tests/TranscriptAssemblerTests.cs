@@ -5,6 +5,17 @@ namespace DictationApp.Core.Tests;
 public class TranscriptAssemblerTests
 {
     [Fact]
+    public void Spelling_distinguishes_unknown_English_and_mixed_turns()
+    {
+        var a = new TranscriptAssembler();
+        Assert.Null(a.IsEnglish);
+        a.Ingest(new TurnMessage { TurnOrder = 0, Transcript = "Color.", LanguageCode = "en-US", EndOfTurn = true });
+        Assert.True(a.IsEnglish);
+        a.Ingest(new TurnMessage { TurnOrder = 1, Transcript = "Es un honor.", LanguageCode = "es", EndOfTurn = true });
+        Assert.False(a.IsEnglish);
+    }
+
+    [Fact]
     public void A_new_segment_drops_the_open_turn_and_numbers_its_turns_after_the_closed_ones()
     {
         var a = new TranscriptAssembler();
