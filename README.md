@@ -28,7 +28,7 @@ Docs: [features](docs/features.md) · [implementation](docs/implementation.md) �
 
 ## Install (no terminal needed)
 
-Download `DictationApp-win-Setup.exe` from the latest [GitHub Release](https://github.com/ThomasWCode/DictationApp/releases)
+Download `DictationApp-win-Setup.exe` from the latest [GitHub Release](https://github.com/werkeln/DictationApp/releases)
 and run it. It installs per-user into `%LOCALAPPDATA%\DictationApp`, starts the app in the tray, and registers
 it to start with Windows (Autostart is on by default and can be turned off in Settings › General). Updates are
 checked daily and from the tray menu; a newer release is downloaded at once and applied when you pick
@@ -64,7 +64,7 @@ The app checks user variables before process variables for cleanup keys. Assembl
 
 ```powershell
 winget install Microsoft.DotNet.SDK.8
-git clone https://github.com/ThomasWCode/DictationApp && cd DictationApp
+git clone https://github.com/werkeln/DictationApp && cd DictationApp
 dotnet build
 dotnet test
 dotnet run --project src/DictationApp
@@ -115,7 +115,7 @@ build/                     icon generator, pack.ps1
 
 ## Porting between the Windows and Android apps
 
-[DictationApp-Android](https://github.com/ThomasWCode/DictationApp-Android)'s `core/` is a line-by-line port of
+[DictationApp-Android](https://github.com/werkeln/DictationApp-Android)'s `core/` is a line-by-line port of
 `DictationApp.Core`. A change to shared behaviour (session lifecycle, cleanup, retry, history, settings,
 formatting) is made in both repositories in the same round, each with its own regression test; a deliberate
 difference between the apps is recorded in both `docs/decisions.md` files.

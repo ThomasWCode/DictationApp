@@ -179,7 +179,7 @@ Developer machine setup (Windows):
 winget install Microsoft.DotNet.SDK.8
 winget install Microsoft.VisualStudio.2022.Community   # optional; VS Code + C# Dev Kit also works
 dotnet tool install -g vpk                              # Velopack CLI, needed only for Phase 6 packaging
-git clone https://github.com/ThomasWCode/DictationApp && cd DictationApp
+git clone https://github.com/werkeln/DictationApp && cd DictationApp
 dotnet restore && dotnet build
 ```
 
