@@ -23,7 +23,7 @@ namespace DictationApp.Services;
 /// </summary>
 public sealed class UpdateCheckService : BackgroundService
 {
-    public const string RepositoryUrl = "https://github.com/ThomasWCode/DictationApp";
+    public const string RepositoryUrl = "https://github.com/werkeln/DictationApp";
     public static readonly TimeSpan Interval = TimeSpan.FromHours(24);
     public static readonly TimeSpan StartupDelay = TimeSpan.FromSeconds(45);
 
